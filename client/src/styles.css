@@ -4292,3 +4292,121 @@ h1, h2, h3 { letter-spacing: -0.01em; }
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* ===== Mobile question clipping / dead-space fix =====
+   Real-device screenshot (Android Chrome, keyboard open): the question
+   text was clipped at the card's bottom edge, the top bar stayed
+   visible, and a dead strip sat under the answer form. Causes: the
+   keyboard-open class never engaged on Android (see GameScreen), and
+   the question card was flex-shrinkable with a 50% cap, so it shrank
+   below its content and hid the second line inside its own scroll.
+   Now the card never shrinks below its content (chat gives up space
+   first), chrome compacts to slim rows, and the timer is one line. */
+@media (max-width: 1020px) {
+  .game-page.phase-question .question-card,
+  .game-page.phase-reveal .question-card {
+    flex: 0 0 auto;
+    /* Leave room for host controls + answer form; only a truly huge
+       question (long text + image/top5) scrolls inside the card. */
+    max-height: max(190px, calc(100% - 158px));
+    padding: 10px 12px;
+  }
+  .game-page .question-head {
+    flex-wrap: nowrap;
+    margin-bottom: 6px;
+    min-width: 0;
+  }
+  .game-page .question-head .category-chip {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .game-page .question-head .chip,
+  .game-page .question-progress { white-space: nowrap; flex: 0 0 auto; }
+  .game-page .question-head .category-chip { flex: 0 1 auto; }
+  .game-page .round-progress { height: 4px; margin-bottom: 7px; }
+  .game-page .question-text { margin-bottom: 6px; overflow-wrap: anywhere; }
+  .game-page .question-text.q-long { font-size: 19px; line-height: 1.42; }
+  .game-page .question-text.q-xlong { font-size: 17px; line-height: 1.4; }
+
+  /* Timer as one slim row: seconds + bar, not a tall box. */
+  .game-page .countdown {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 38px;
+    padding: 6px 10px;
+  }
+  .game-page .countdown-head {
+    flex: 0 0 auto;
+    margin-bottom: 0;
+    gap: 6px;
+  }
+  .game-page .countdown-total { display: none; }
+  .game-page .countdown-value { font-size: 21px; }
+  .game-page .countdown-track { flex: 1 1 auto; height: 6px; }
+  .game-page .countdown-idle { justify-content: space-between; }
+
+  /* Chat yields space first; the panel never shrinks below the form. */
+  .game-page .chat-panel { flex: 1 1 0; min-height: 86px; }
+  .game-page .chat-empty { padding: 12px 10px; }
+
+  html.jawla-keyboard-open .app-shell { padding-bottom: 6px; }
+  html.jawla-keyboard-open .game-page.phase-question .question-card,
+  html.jawla-keyboard-open .game-page.phase-reveal .question-card {
+    max-height: max(170px, calc(100% - 132px));
+  }
+  html.jawla-keyboard-open .game-page .question-type-chip { display: none; }
+  html.jawla-keyboard-open .game-page .question-text {
+    font-size: clamp(18px, 5.2vw, 22px);
+    line-height: 1.42;
+  }
+  html.jawla-keyboard-open .game-page .question-text.q-long { font-size: 18px; }
+  html.jawla-keyboard-open .game-page .question-text.q-xlong { font-size: 16px; }
+  /* Image/top5 shrink before text ever clips. */
+  html.jawla-keyboard-open .game-page .question-image-wrap {
+    height: clamp(70px, 15svh, 104px);
+    margin-bottom: 6px;
+  }
+  html.jawla-keyboard-open .game-page .top5-slot { min-height: 48px; }
+  html.jawla-keyboard-open .game-page .countdown { min-height: 34px; padding: 5px 9px; }
+  html.jawla-keyboard-open .game-page .countdown-label { display: none; }
+  html.jawla-keyboard-open .game-page .countdown-value { font-size: 19px; }
+  html.jawla-keyboard-open .game-page .host-controls { padding: 5px; }
+  html.jawla-keyboard-open .game-page .host-btn { min-height: 38px; }
+  html.jawla-keyboard-open .game-page .chat-panel { min-height: 80px; padding: 7px; }
+  html.jawla-keyboard-open .game-page .chat-form { margin-top: 5px; padding: 5px; }
+  html.jawla-keyboard-open .game-page .chat-form .chat-input,
+  html.jawla-keyboard-open .game-page .chat-form .btn { min-height: 46px; }
+}
+
+@media (max-height: 500px) and (orientation: landscape) and (max-width: 1020px) {
+  .game-page.phase-question .question-card,
+  .game-page.phase-reveal .question-card {
+    max-height: max(150px, calc(100% - 128px));
+  }
+  .game-page .question-image-wrap { height: 72px; }
+  .game-page .countdown { min-height: 34px; }
+}
+
+@media (max-width: 1020px) {
+  /* Panel gap was pushing the form past the panel's bottom edge when
+     chat space collapsed (320px + image + keyboard). Head/form margins
+     already provide the spacing. */
+  .game-page .chat-panel { gap: 0; }
+  .game-page .countdown-head { align-items: center; }
+  .game-page .countdown-numbers { display: flex; align-items: baseline; gap: 4px; }
+  .game-page .countdown-value { line-height: 1; }
+  html.jawla-keyboard-open .app-shell { padding-bottom: 2px; }
+  html.jawla-keyboard-open .game-page .chat-panel { padding: 3px; }
+  html.jawla-keyboard-open .game-page .chat-form { padding: 2px; margin-top: 4px; }
+  html.jawla-keyboard-open .game-page .chat-empty { display: none; }
+}
+@media (max-width: 1020px) {
+  .game-page .countdown-head { width: auto; }
+}
+@media (max-width: 1020px) {
+  .game-page .countdown { min-height: 40px; }
+  html.jawla-keyboard-open .game-page .countdown { min-height: 36px; }
+}

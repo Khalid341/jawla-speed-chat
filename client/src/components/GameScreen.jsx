@@ -323,33 +323,88 @@ export default function GameScreen({
     let frame = 0;
     let lastHeight = 0;
     let lastTop = -1;
+    let lastKeyboard = null;
+    // Tallest visual viewport seen at the current width. Keyboard
+    // detection cannot rely on innerHeight - visualViewport.height:
+    // with interactive-widget=resizes-content Android Chrome shrinks
+    // BOTH when the keyboard opens, so that difference stays ~0 and the
+    // compact keyboard layout never engaged (top bar stayed, question
+    // card kept its small cap and clipped). Comparing against the
+    // tallest height seen at this width works on Android and iOS.
+    let baselineHeight = 0;
+    let baselineWidth = 0;
+    const timers = new Set();
+    const apply = () => {
+      frame = 0;
+      const vvHeight = Math.round(viewport?.height || window.innerHeight);
+      const vvWidth = Math.round(viewport?.width || window.innerWidth);
+      const top = Math.round(viewport?.offsetTop || 0);
+      if (Math.abs(vvWidth - baselineWidth) > 40) {
+        baselineWidth = vvWidth;
+        baselineHeight = vvHeight;
+      } else if (vvHeight > baselineHeight) {
+        baselineHeight = vvHeight;
+      }
+      // Android (resizes-content): innerHeight already equals the
+      // visible area and can be a few px taller than visualViewport
+      // (toolbar/address-bar rounding) — sizing to the smaller value
+      // left a dead black strip under the answer form. iOS: innerHeight
+      // stays full-height while visualViewport shrinks, so only trust
+      // innerHeight when it is close to the visual viewport.
+      const height = window.innerHeight - vvHeight <= 120
+        ? window.innerHeight
+        : vvHeight;
+      const keyboardInset = Math.max(0, baselineHeight - vvHeight, window.innerHeight - vvHeight - top);
+      const keyboardOpen = keyboardInset > 120;
+      // Positioning inset is different from detection: fixed elements
+      // (reveal sheet, sidebar overlay) are placed from the layout
+      // viewport's bottom. On Android that viewport already shrank, so
+      // the inset must be 0 there or the sheet flies off-screen; on iOS
+      // the layout viewport stays full-height and the inset is the
+      // keyboard height.
+      const layoutInset = Math.max(0, window.innerHeight - vvHeight - top);
+      if (height === lastHeight && top === lastTop && keyboardOpen === lastKeyboard) return;
+      lastHeight = height;
+      lastTop = top;
+      lastKeyboard = keyboardOpen;
+      root.style.setProperty('--game-vvh', `${height}px`);
+      root.style.setProperty('--game-vv-top', `${layoutInset > 120 ? top : 0}px`);
+      root.style.setProperty('--game-keyboard-inset', `${layoutInset > 120 ? layoutInset : 0}px`);
+      root.classList.toggle('jawla-keyboard-open', keyboardOpen);
+    };
     const update = () => {
       if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        const height = Math.round(viewport?.height || window.innerHeight);
-        const top = Math.round(viewport?.offsetTop || 0);
-        if (Math.abs(height - lastHeight) <= 2 && Math.abs(top - lastTop) <= 2) return;
-        lastHeight = height;
-        lastTop = top;
-        const keyboardInset = Math.max(0, window.innerHeight - height - top);
-        root.style.setProperty('--game-vvh', `${height}px`);
-        root.style.setProperty('--game-vv-top', `${top}px`);
-        root.style.setProperty('--game-keyboard-inset', `${keyboardInset}px`);
-        root.classList.toggle('jawla-keyboard-open', keyboardInset > 120);
-      });
+      frame = requestAnimationFrame(apply);
+    };
+    // Keyboard open/close animations can end without a final resize on
+    // some Android builds, leaving a stale height (dead space under the
+    // form). Re-measure shortly after focus changes settle.
+    const updateSoon = () => {
+      update();
+      for (const delay of [120, 350, 700]) {
+        const timer = setTimeout(() => { timers.delete(timer); update(); }, delay);
+        timers.add(timer);
+      }
+    };
+    const onFocusChange = (event) => {
+      if (event.target?.classList?.contains('chat-input')) updateSoon();
     };
     update();
     viewport?.addEventListener('resize', update);
     viewport?.addEventListener('scroll', update, { passive: true });
     window.addEventListener('resize', update);
-    window.addEventListener('orientationchange', update);
+    window.addEventListener('orientationchange', updateSoon);
+    document.addEventListener('focusin', onFocusChange);
+    document.addEventListener('focusout', onFocusChange);
     return () => {
       cancelAnimationFrame(frame);
+      for (const timer of timers) clearTimeout(timer);
       viewport?.removeEventListener('resize', update);
       viewport?.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
-      window.removeEventListener('orientationchange', update);
+      window.removeEventListener('orientationchange', updateSoon);
+      document.removeEventListener('focusin', onFocusChange);
+      document.removeEventListener('focusout', onFocusChange);
       root.classList.remove('jawla-game-active', 'jawla-keyboard-open');
       root.style.removeProperty('--game-vvh');
       root.style.removeProperty('--game-vv-top');
@@ -466,7 +521,7 @@ export default function GameScreen({
               <>
                 <div className="question-head">
                   <span className="chip category-chip">{question.category}</span>
-                  <span className="chip">{questionTypeLabel(question.type)}</span>
+                  <span className="chip question-type-chip">{questionTypeLabel(question.type)}</span>
                   <span className="chip points-chip">{question.points} نقطة</span>
                   <span className="question-progress">
                     السؤال {questionIndex + 1} من {questionTotal}
@@ -483,7 +538,7 @@ export default function GameScreen({
                   <div className="round-progress-fill" style={{ transform: `scaleX(${progressPercent / 100})` }} />
                 </div>
 
-                <h2 className="question-text">{question.question}</h2>
+                <h2 className={`question-text ${question.question?.length > 170 ? 'q-xlong' : question.question?.length > 95 ? 'q-long' : ''}`}>{question.question}</h2>
 
                 {question.type === 'image' && question.imageUrl && (
                   <div className="question-image-wrap">
