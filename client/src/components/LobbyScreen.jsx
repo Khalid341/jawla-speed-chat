@@ -30,7 +30,7 @@ const CategoryButton = memo(function CategoryButton({ category, active, disabled
     >
       <span className="category-thumb">
         {category.image ? (
-          <img src={category.image} alt="" width="42" height="42" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+          <img src={category.image} alt="" width="42" height="42" loading="lazy" decoding="async" fetchPriority="low" referrerPolicy="no-referrer" />
         ) : (
           <CategoryIcon name={category.icon} size={18} />
         )}
@@ -225,7 +225,7 @@ export default function LobbyScreen({
             <div className="selection-progress" aria-hidden="true">
               <div
                 className="selection-progress-fill"
-                style={{ width: `${Math.min(100, (selected.length / 6) * 100)}%` }}
+                style={{ transform: `scaleX(${Math.min(1, selected.length / 6)})` }}
               />
             </div>
 

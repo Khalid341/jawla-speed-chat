@@ -17,12 +17,13 @@ function questionTypeLabel(type) {
 const ChatMessageRow = memo(function ChatMessageRow({ message, correct, isMine }) {
   return (
     <div
-      className={`chat-message ${correct ? 'correct' : ''} ${isMine ? 'mine' : ''} ${message.private ? 'private-wrong' : ''}`}
+      className={`chat-message ${correct ? 'correct' : ''} ${isMine ? 'mine' : ''} ${message.private && !message.pending ? 'private-wrong' : ''} ${message.pending ? 'pending' : ''}`}
     >
       <div className="chat-meta">
         <strong>{message.name}</strong>
         {correct && <span className="chat-badge">إجابة صحيحة</span>}
-        {message.private && <span className="chat-badge private-badge">محاولة خاطئة — تظهر لك فقط</span>}
+        {message.pending && <span className="chat-badge pending-badge">جاري الإرسال…</span>}
+        {message.private && !message.pending && <span className="chat-badge private-badge">محاولة خاطئة — تظهر لك فقط</span>}
         {correct?.responseMs !== undefined && (
           <span className="chat-winner-time">
             {message.name} — {formatResponseTime(correct.responseMs)}
@@ -145,23 +146,36 @@ const CategoryBoard = memo(function CategoryBoard({
     () => new Map((categories || []).map((category) => [category.name, category])),
     [categories],
   );
+  // Instant tile feedback: the tapped tile lights up immediately instead
+  // of waiting for the server round trip to change the phase.
+  const [pendingTile, setPendingTile] = useState('');
+  useEffect(() => {
+    if (phase !== 'board') setPendingTile('');
+  }, [phase]);
   if (!selectedCategories.length) return null;
   const isBoardPhase = phase === 'board';
   const renderPointButton = (category, point, side) => {
-    const used = usedSlots.has(`${category}|${point}|${side}`);
-    const disabled = !isHost || used || phase !== 'board';
+    const tileKey = `${category}|${point}|${side}`;
+    const used = usedSlots.has(tileKey);
+    const pending = pendingTile === tileKey;
+    const disabled = !isHost || used || phase !== 'board' || Boolean(pendingTile);
     return (
       <button
         key={`${side}-${point}`}
         type="button"
-        className={`category-point-btn ${used ? 'used' : ''}`}
+        className={`category-point-btn points-${point} ${used ? 'used' : ''} ${pending ? 'pending' : ''}`}
         onClick={() => {
-          if (!disabled) onSelectQuestion(category, point, side);
+          if (disabled) return;
+          setPendingTile(tileKey);
+          onSelectQuestion(category, point, side);
+          // If the server rejects/never answers, unlock the board again.
+          setTimeout(() => setPendingTile((current) => (current === tileKey ? '' : current)), 4000);
         }}
         disabled={disabled}
+        aria-label={used ? `سؤال ${point} في ${category} مستخدم` : `اختر سؤال ${point} في ${category}`}
         title={used ? 'تم استخدام هذا السؤال' : `اختر سؤال ${point}`}
       >
-        {point}
+        {pending ? '…' : point}
       </button>
     );
   };
@@ -197,6 +211,7 @@ const CategoryBoard = memo(function CategoryBoard({
                     height="96"
                     loading="lazy"
                     decoding="async"
+                    fetchPriority="low"
                     referrerPolicy="no-referrer"
                   />
                 ) : (
@@ -410,7 +425,7 @@ export default function GameScreen({
                   aria-valuenow={Math.min(questionTotal, questionIndex + (isReveal ? 1 : 0))}
                   aria-label="تقدّم الجولة"
                 >
-                  <div className="round-progress-fill" style={{ width: `${progressPercent}%` }} />
+                  <div className="round-progress-fill" style={{ transform: `scaleX(${progressPercent / 100})` }} />
                 </div>
 
                 <h2 className="question-text">{question.question}</h2>
@@ -431,7 +446,9 @@ export default function GameScreen({
                         className="question-image"
                         src={question.imageUrl}
                         alt="صورة السؤال"
+                        loading="eager"
                         decoding="async"
+                        fetchPriority="high"
                         referrerPolicy="no-referrer"
                         style={currentImageState === 'loading' ? { display: 'none' } : undefined}
                         onLoad={() => setImageState({ id: questionKey, state: 'loaded' })}

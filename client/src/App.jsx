@@ -1,11 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { socket, SERVER_URL } from './socket.js';
 import { createClientMessageId } from './utils.js';
 import TopBar from './components/TopBar.jsx';
 import HomeScreen from './components/HomeScreen.jsx';
-import LobbyScreen from './components/LobbyScreen.jsx';
-import GameScreen from './components/GameScreen.jsx';
-import ResultsScreen from './components/ResultsScreen.jsx';
+
+// Split the heavier screens out of the first mobile download. They are
+// preloaded while the browser is idle (below), so entering a room does
+// not wait for a chunk at the moment the player taps create/join/start.
+const loadLobbyScreen = () => import('./components/LobbyScreen.jsx');
+const loadGameScreen = () => import('./components/GameScreen.jsx');
+const loadResultsScreen = () => import('./components/ResultsScreen.jsx');
+const LobbyScreen = lazy(loadLobbyScreen);
+const GameScreen = lazy(loadGameScreen);
+const ResultsScreen = lazy(loadResultsScreen);
+
+function ScreenSkeleton() {
+  return (
+    <main className="screen-skeleton" role="status" aria-label="جاري تجهيز الشاشة">
+      <div className="skeleton-card skeleton-wide" />
+      <div className="skeleton-card" />
+      <div className="skeleton-card skeleton-short" />
+      <span>جاري تجهيز الشاشة…</span>
+    </main>
+  );
+}
 
 const SESSION_KEY = 'jawla_session';
 const HISTORY_KEY = 'jawla_played_questions';
@@ -102,6 +120,19 @@ export default function App() {
     const timer = setTimeout(() => setWaking(true), 4000);
     return () => clearTimeout(timer);
   }, [connection]);
+  useEffect(() => {
+    const preload = () => {
+      loadLobbyScreen();
+      loadGameScreen();
+      loadResultsScreen();
+    };
+    if ('requestIdleCallback' in window) {
+      const idleId = window.requestIdleCallback(preload, { timeout: 2500 });
+      return () => window.cancelIdleCallback?.(idleId);
+    }
+    const timer = setTimeout(preload, 1200);
+    return () => clearTimeout(timer);
+  }, []);
   const [room, setRoom] = useState(null);
   const [playerId, setPlayerId] = useState(null);
   const [session, setSession] = useState(null);
@@ -473,6 +504,17 @@ export default function App() {
     const onChatMessage = (message) => {
       setMessages((previous) => {
         if (previous.some((item) => item.messageId === message.messageId)) return previous;
+        // Replace the optimistic copy of our own guess in place: the
+        // player sees it instantly, and the confirmed server message does
+        // not append a duplicate or move the feed.
+        const pendingIndex = message.clientMessageId
+          ? previous.findIndex((item) => item.pending && item.clientMessageId === message.clientMessageId)
+          : -1;
+        if (pendingIndex >= 0) {
+          const next = [...previous];
+          next[pendingIndex] = message;
+          return next;
+        }
         // Cap the feed: rendering an ever-growing list on every guess is
         // what made scrolling and typing stutter in long questions.
         const next = [...previous, message];
@@ -759,13 +801,38 @@ export default function App() {
 
   const handleSendAnswer = useCallback((text, questionId) => new Promise((resolve) => {
     const clientMessageId = createClientMessageId();
+    const me = sessionRef.current;
+    // Optimistic own guess: on mobile networks the round trip is the
+    // delay players feel. Show it immediately; the server message with
+    // the same clientMessageId replaces it, and a rejection removes it
+    // (AnswerForm also restores the typed text in that case).
+    if (me?.playerId) {
+      setMessages((previous) => {
+        const next = [...previous, {
+          messageId: `pending:${clientMessageId}`,
+          clientMessageId,
+          playerId: me.playerId,
+          name: me.name || 'أنت',
+          text,
+          ts: Date.now(),
+          pending: true,
+          private: true,
+        }];
+        return next.length > 80 ? next.slice(-80) : next;
+      });
+    }
+    const dropPending = () => setMessages((previous) => (
+      previous.filter((item) => item.messageId !== `pending:${clientMessageId}`)
+    ));
     socket.timeout(6000).emit('chat:send', { questionId, clientMessageId, text }, (error, response) => {
       if (error) {
+        dropPending();
         showNotice('السيرفر ما رد على الإجابة — حاول مرة ثانية');
         resolve(false);
         return;
       }
       if (!response?.ok) {
+        dropPending();
         showNotice(response?.error?.message || 'تعذر إرسال الإجابة');
         resolve(false);
         return;
@@ -875,7 +942,7 @@ export default function App() {
         waking={waking}
         onLeave={handleLeave}
       />
-      {screen}
+      <Suspense fallback={<ScreenSkeleton />}>{screen}</Suspense>
     </div>
   );
 }
