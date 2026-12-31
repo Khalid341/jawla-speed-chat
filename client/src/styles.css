@@ -2753,3 +2753,58 @@ body {
     position: static;
   }
 }
+
+/* Host controls, private wrong guesses, connecting state, mobile board order */
+.connection-dot.connecting::before {
+  background: #f59e0b;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.16);
+}
+
+.host-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.host-controls .btn.danger {
+  color: var(--danger);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.chat-message.private-wrong {
+  opacity: 0.75;
+  border-style: dashed;
+}
+
+.chat-badge.private-badge {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  box-shadow: none;
+}
+
+@media (max-width: 1020px) {
+  /* Flatten main/sidebar so the category board can sit right under the
+     question prompt in board phase instead of below chat + leaderboard. */
+  .game-layout {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .game-main,
+  .game-sidebar {
+    display: contents;
+  }
+
+  .question-card { order: 1; }
+  .chat-panel { order: 2; }
+  .category-board-card { order: 3; }
+  .leaderboard-card { order: 4; }
+  .room-mini-card { order: 5; }
+
+  .game-page.phase-board .category-board-card { order: 2; }
+  .game-page.phase-board .chat-panel { order: 3; }
+}

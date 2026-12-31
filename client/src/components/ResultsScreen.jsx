@@ -23,7 +23,7 @@ export default function ResultsScreen({
             <p className="winner-score">{winner.score} نقطة</p>
             <div className="winner-stats">
               <span>{winner.fastestWins || 0} أسرع إجابة</span>
-              <span>{winner.top5Slots || 0} خانات توب 5</span>
+              <span>{winner.wonSlots ?? winner.top5Slots ?? 0} خانات</span>
             </div>
           </>
         ) : (
@@ -44,7 +44,7 @@ export default function ResultsScreen({
                 <th>اللاعب</th>
                 <th>النقاط</th>
                 <th>أسرع إجابة</th>
-                <th>خانات توب 5</th>
+                <th>خانات</th>
               </tr>
             </thead>
             <tbody>
@@ -59,7 +59,7 @@ export default function ResultsScreen({
                     </td>
                     <td><strong>{player.score}</strong></td>
                     <td>{player.fastestWins || 0}</td>
-                    <td>{player.top5Slots || 0}</td>
+                    <td>{player.wonSlots ?? player.top5Slots ?? 0}</td>
                   </tr>
                 );
               })}

@@ -4,9 +4,14 @@ export default function TopBar({
   onToggleTheme,
   muted,
   onToggleMute,
-  connected,
+  connection,
   onLeave,
 }) {
+  const connectionLabel = connection === 'online'
+    ? 'متصل'
+    : connection === 'connecting'
+      ? 'جاري الاتصال…'
+      : 'انقطع الاتصال';
   return (
     <header className="topbar">
       <div className="brand">
@@ -25,8 +30,8 @@ export default function TopBar({
       )}
 
       <div className="topbar-actions">
-        <span className={`connection-dot ${connected ? 'online' : 'offline'}`}>
-          {connected ? 'متصل' : 'انقطع الاتصال'}
+        <span className={`connection-dot ${connection}`}>
+          {connectionLabel}
         </span>
         <button type="button" className="icon-btn" onClick={onToggleTheme} aria-label="تبديل الوضع">
           {theme === 'dark' ? 'فاتح' : 'داكن'}

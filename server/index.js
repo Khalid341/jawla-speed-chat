@@ -117,6 +117,7 @@ function createPlayer(name, joinOrder) {
     score: 0,
     fastestWins: 0,
     top5Slots: 0,
+    wonSlots: 0,
     connected: true,
     socketId: null,
     joinOrder,
@@ -150,6 +151,7 @@ function publicPlayer(player) {
     score: player.score,
     fastestWins: player.fastestWins,
     top5Slots: player.top5Slots,
+    wonSlots: player.wonSlots,
     connected: player.connected,
   };
 }
@@ -159,9 +161,15 @@ function leaderboard(room) {
     .filter((player) => !player.spectator)
     .sort((a, b) => b.score - a.score
       || b.fastestWins - a.fastestWins
-      || b.top5Slots - a.top5Slots
+      || b.wonSlots - a.wonSlots
       || a.joinOrder - b.joinOrder)
     .map((player, index) => ({ ...publicPlayer(player), rank: index + 1 }));
+}
+
+// Top 5: the five slots split the board slot value equally, so together
+// they pay roughly the slot's points (e.g. a 200 slot pays 40 per entry).
+function top5SlotPoints(question) {
+  return Math.round((Number(question.points) || 0) / 5);
 }
 
 function sanitizeQuestion(question) {
@@ -175,9 +183,17 @@ function sanitizeQuestion(question) {
   if (question.type === 'image') result.imageUrl = question.imageUrl ?? null;
   if (question.type === 'top5') {
     result.slotCount = 5;
-    result.slotPoints = [100, 200, 300, 400, 500];
+    result.slotPoints = Array(5).fill(top5SlotPoints(question));
   }
   return result;
+}
+
+// How many questions this round actually runs: the host's chosen count,
+// capped by the 36 board slots.
+function roundQuestionTotal(room) {
+  const boardSize = Array.isArray(room.board) ? room.board.length : 36;
+  const chosen = Number(room.settings.questionCount) || boardSize;
+  return Math.max(1, Math.min(chosen, boardSize));
 }
 
 function getCanonicalAnswer(question) {
@@ -194,7 +210,7 @@ function roomState(room) {
         return {
           slotIndex,
           rank: slotIndex + 1,
-          points: (slotIndex + 1) * 100,
+          points: top5SlotPoints(current.question),
           playerId: winner?.playerId ?? null,
           name: winner?.name ?? null,
           responseMs: winner?.responseMs ?? null,
@@ -212,7 +228,7 @@ function roomState(room) {
     leaderboard: leaderboard(room),
     question: current ? sanitizeQuestion(current.question) : null,
     questionIndex: current ? current.index : null,
-    questionTotal: room.board ? room.board.length : room.questionList.length,
+    questionTotal: room.board ? roundQuestionTotal(room) : room.questionList.length,
     board: room.board,
     timing: current ? { serverNow: Date.now(), startedAt: current.startedAt, endsAt: current.endsAt, duration: current.durationMs } : null,
     top5,
@@ -300,20 +316,24 @@ function endQuestion(room, reason) {
   current.timer = null;
   room.phase = 'reveal';
   const question = current.question;
+  // A host skip moves on without showing the answer; every other ending
+  // (timeout, reveal, correct answers) shows it — for Top 5 that means all
+  // five entries, including the ones nobody found.
+  const hideAnswer = reason === 'skipped';
   const reveal = {
     questionId: question.id,
     reason,
-    answer: getCanonicalAnswer(question),
-    publicAlternatives: Array.isArray(question.publicAlternatives) ? question.publicAlternatives : [],
-    clarification: question.clarification ?? null,
+    answer: hideAnswer ? null : getCanonicalAnswer(question),
+    publicAlternatives: hideAnswer || !Array.isArray(question.publicAlternatives) ? [] : question.publicAlternatives,
+    clarification: hideAnswer ? null : question.clarification ?? null,
     slots: question.type === 'top5'
       ? getTop5Slots(question).map((slot, slotIndex) => {
         const winner = current.top5Winners.get(slotIndex);
         return {
           slotIndex,
           rank: slot.rank,
-          points: slot.points,
-          answer: slot.acceptedAnswers[0] ?? null,
+          points: top5SlotPoints(question),
+          answer: hideAnswer ? null : slot.acceptedAnswers[0] ?? null,
           wonBy: winner
             ? { playerId: winner.playerId, name: winner.name, responseMs: winner.responseMs }
             : null,
@@ -331,7 +351,8 @@ function endQuestion(room, reason) {
     if (room.current !== current || current.token !== token || room.phase !== 'reveal') return;
     room.revealTimer = null;
     const hasUnusedSlot = Array.isArray(room.board) && room.board.some((slot) => !slot.used);
-    if (hasUnusedSlot) {
+    const reachedQuestionCount = room.answeredCount >= roundQuestionTotal(room);
+    if (hasUnusedSlot && !reachedQuestionCount) {
       room.current = null;
       room.phase = 'board';
       emitRoom(room, 'room:state', roomState(room));
@@ -374,7 +395,7 @@ function startQuestion(room, question) {
   emitRoom(room, 'question:started', {
     question: sanitizeQuestion(question),
     index: room.current.index,
-    total: room.board ? room.board.length : 0,
+    total: room.board ? roundQuestionTotal(room) : 0,
     serverNow: now,
     startedAt: now,
     endsAt,
@@ -439,13 +460,14 @@ function startGame(room) {
       player.score = 0;
       player.fastestWins = 0;
       player.top5Slots = 0;
+      player.wonSlots = 0;
     }
   }
   room.current = null;
   room.phase = 'board';
   emitRoom(room, 'game:started', {
     round: room.round,
-    questionCount: room.board.length,
+    questionCount: roundQuestionTotal(room),
     categories: room.settings.categories,
   });
   emitRoom(room, 'room:state', roomState(room));
@@ -500,7 +522,7 @@ function applySettings(room, payload) {
   }
   if (input.questionCount !== undefined) {
     const count = Number(input.questionCount);
-    if (!Number.isInteger(count) || count < 6 || count > 30) return fail('INVALID_QUESTION_COUNT', 'عدد الأسئلة من 6 إلى 30');
+    if (!Number.isInteger(count) || count < 6 || count > 36) return fail('INVALID_QUESTION_COUNT', 'عدد الأسئلة من 6 إلى 36');
     next.questionCount = count;
   }
   if (input.scoring !== undefined) {
@@ -660,6 +682,31 @@ io.on('connection', (socket) => {
     ackSafe(ack, ok({ started: true }));
   });
 
+  // Host controls during play (host-only, enforced by requireHost).
+  socket.on('game:skip', (_payload, ack) => {
+    const room = requireHost(socket, ack);
+    if (!room) return;
+    if (room.phase !== 'question' || !room.current) return ackSafe(ack, fail('INVALID_PHASE', 'لا يوجد سؤال جارٍ لتخطيه'));
+    endQuestion(room, 'skipped');
+    ackSafe(ack, ok({ skipped: true }));
+  });
+
+  socket.on('game:reveal', (_payload, ack) => {
+    const room = requireHost(socket, ack);
+    if (!room) return;
+    if (room.phase !== 'question' || !room.current) return ackSafe(ack, fail('INVALID_PHASE', 'لا يوجد سؤال جارٍ لإظهار إجابته'));
+    endQuestion(room, 'revealed');
+    ackSafe(ack, ok({ revealed: true }));
+  });
+
+  socket.on('game:end', (_payload, ack) => {
+    const room = requireHost(socket, ack);
+    if (!room) return;
+    if (!['board', 'question', 'reveal'].includes(room.phase)) return ackSafe(ack, fail('INVALID_PHASE', 'لا توجد جولة جارية لإنهائها'));
+    finishGame(room);
+    ackSafe(ack, ok({ ended: true }));
+  });
+
   socket.on('game:rematch', (_payload, ack) => {
     const room = requireHost(socket, ack);
     if (!room) return;
@@ -731,6 +778,13 @@ io.on('connection', (socket) => {
       }
     }
     const responseMs = Math.max(0, Math.round((mono - current.startedAtMono) * 100) / 100);
+    // Decide the final verdict before broadcasting: in top3 scoring a 4th
+    // correct answer earns nothing and counts as a wrong guess.
+    const scoring = room.settings.scoring || 'top3';
+    if (isCorrect && question.type !== 'top5' && scoring !== 'first'
+      && current.correctRanks.length >= 3) {
+      isCorrect = false;
+    }
     const chatMessage = {
       messageId,
       clientMessageId,
@@ -739,8 +793,12 @@ io.on('connection', (socket) => {
       text,
       ts: now,
       verdict: isCorrect ? 'correct' : 'wrong',
+      private: !isCorrect,
     };
-    emitRoom(room, 'chat:message', chatMessage);
+    // Correct answers are public; wrong guesses go only to the guesser so
+    // nobody can brute-force or learn from other players' eliminations.
+    if (isCorrect) emitRoom(room, 'chat:message', chatMessage);
+    else socket.emit('chat:message', chatMessage);
 
     if (!isCorrect) {
       return ackSafe(ack, ok({ received: true, messageId }));
@@ -748,13 +806,14 @@ io.on('connection', (socket) => {
 
     if (question.type === 'top5') {
       const slots = getTop5Slots(question);
-      const slot = slots[slotIndex] || { rank: slotIndex + 1, points: (slotIndex + 1) * 100 };
-      const points = slot.points;
+      const slot = slots[slotIndex] || { rank: slotIndex + 1 };
+      const points = top5SlotPoints(question);
       const rank = slot.rank;
       current.top5Found.add(slotIndex);
       current.top5Winners.set(slotIndex, { playerId: player.id, name: player.name, responseMs });
       player.score += points;
       player.top5Slots += 1;
+      player.wonSlots += 1;
       current.correctRanks.push({ playerId: player.id, name: player.name, rank, points, responseMs, slotIndex });
       emitRoom(room, 'answer:correct', {
         messageId,
@@ -774,7 +833,6 @@ io.on('connection', (socket) => {
       return ackSafe(ack, ok({ received: true, messageId }));
     }
 
-    const scoring = room.settings.scoring || 'top3';
     let rank;
     let points = 0;
     if (scoring === 'first') {
@@ -782,17 +840,11 @@ io.on('connection', (socket) => {
       points = question.points;
     } else {
       rank = current.correctRanks.length + 1;
-      if (rank > 3) {
-        isCorrect = false;
-      } else {
-        const factor = rank === 1 ? 1 : rank === 2 ? 0.5 : 0.25;
-        points = Math.round(question.points * factor);
-      }
-    }
-    if (!isCorrect) {
-      return ackSafe(ack, ok({ received: true, messageId }));
+      const factor = rank === 1 ? 1 : rank === 2 ? 0.5 : 0.25;
+      points = Math.round(question.points * factor);
     }
     if (rank === 1) player.fastestWins += 1;
+    player.wonSlots += 1;
     player.score += points;
     current.correctRanks.push({ playerId: player.id, name: player.name, rank, points, responseMs });
     emitRoom(room, 'answer:correct', {

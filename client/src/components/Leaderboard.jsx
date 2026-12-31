@@ -29,7 +29,7 @@ export default function Leaderboard({ leaderboard, playerId, title = 'المتص
                 </div>
                 <div className="leaderboard-stats">
                   <span>{player.fastestWins || 0} أسرع</span>
-                  <span>{player.top5Slots || 0} خانات</span>
+                  <span>{player.wonSlots ?? player.top5Slots ?? 0} خانات</span>
                 </div>
               </li>
             );

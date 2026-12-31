@@ -304,13 +304,13 @@ export default function LobbyScreen({
                 <input
                   type="range"
                   min="6"
-                  max="30"
+                  max="36"
                   step="1"
                   value={settings.questionCount || 12}
                   onChange={(event) => isHost && onUpdateSettings({ questionCount: Number(event.target.value) })}
                   disabled={!isHost}
                 />
-                <div className="range-labels"><span>6</span><span>30</span></div>
+                <div className="range-labels"><span>6</span><span>36</span></div>
               </div>
 
               <div className="setting-block">

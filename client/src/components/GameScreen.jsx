@@ -21,6 +21,7 @@ export default function GameScreen({
   offsetMs,
   onSelectQuestion,
   onSendAnswer,
+  onHostControl,
   notice,
 }) {
   const [text, setText] = useState('');
@@ -38,7 +39,8 @@ export default function GameScreen({
   const questionIndex = questionInfo?.index ?? room.questionIndex ?? 0;
   const questionTotal = questionInfo?.total ?? room.questionTotal ?? 0;
   const leaderboard = room.leaderboard || room.players || [];
-  const slotPoints = question?.slotPoints || [100, 200, 300, 400, 500];
+  const slotPoints = question?.slotPoints
+    || Array(5).fill(Math.round((Number(question?.points) || 0) / 5));
   const selectedCategories = room.settings?.categories || [];
   const categoryByName = new Map((categories || []).map((category) => [category.name, category]));
   const isHost = room.hostId === playerId;
@@ -101,7 +103,7 @@ export default function GameScreen({
       : null);
     return {
       index,
-      points: slotPoints[index] || (index + 1) * 100,
+      points: slotPoints[index] ?? Math.round((Number(question?.points) || 0) / 5),
       wonBy,
       answer: revealSlot?.answer,
     };
@@ -152,8 +154,33 @@ export default function GameScreen({
     </section>
   ) : null;
 
+  const hostControls = isHost && ['board', 'question', 'reveal'].includes(phase) ? (
+    <div className="host-controls">
+      <span className="eyebrow">تحكم المضيف</span>
+      {phase === 'question' && (
+        <>
+          <button type="button" className="btn ghost small" onClick={() => onHostControl('game:skip')}>
+            تخطي السؤال
+          </button>
+          <button type="button" className="btn ghost small" onClick={() => onHostControl('game:reveal')}>
+            إظهار الإجابة
+          </button>
+        </>
+      )}
+      <button
+        type="button"
+        className="btn ghost small danger"
+        onClick={() => {
+          if (window.confirm('إنهاء الجولة الآن وإظهار النتائج؟')) onHostControl('game:end');
+        }}
+      >
+        إنهاء الجولة
+      </button>
+    </div>
+  ) : null;
+
   return (
-    <main className="game-page">
+    <main className={`game-page phase-${phase}`}>
       {notice && <div className="alert fixed-alert">{notice}</div>}
 
       <div className="game-layout">
@@ -218,6 +245,8 @@ export default function GameScreen({
                   <Countdown endsAt={endsAt} offsetMs={offsetMs} durationMs={durationMs} />
                 </div>
 
+                {hostControls}
+
                 {reveal && (
                   <div className="reveal-panel">
                     <div className="reveal-head">
@@ -225,8 +254,18 @@ export default function GameScreen({
                       {reveal.reason === 'timeout' && <span className="muted">انتهى الوقت</span>}
                       {reveal.reason === 'firstCorrect' && <span className="muted">أول إجابة صحيحة</span>}
                       {reveal.reason === 'allFound' && <span className="muted">اكتملت الخانات الخمس</span>}
+                      {reveal.reason === 'skipped' && <span className="muted">تخطى المضيف السؤال</span>}
+                      {reveal.reason === 'revealed' && <span className="muted">أظهر المضيف الإجابة</span>}
                     </div>
-                    {question.type !== 'top5' && (
+                    {question.type === 'top5' && reveal.reason !== 'skipped' && reveal.slots?.length > 0 && (
+                      <div className="reveal-answer">
+                        <span>الإجابات الخمس</span>
+                        <strong>
+                          {reveal.slots.map((slot) => `${slot.rank}. ${slot.answer ?? '—'}`).join('، ')}
+                        </strong>
+                      </div>
+                    )}
+                    {question.type !== 'top5' && reveal.answer && (
                       <div className="reveal-answer">
                         <span>الإجابة الصحيحة</span>
                         <strong>{Array.isArray(reveal.answer) ? reveal.answer.join('، ') : reveal.answer}</strong>
@@ -262,9 +301,10 @@ export default function GameScreen({
                 </h2>
                 <p className="muted">
                   {isBoardPhase
-                    ? (isHost ? 'اضغط على أحد أرقام النقاط في بطاقات الفئات بالأعلى.' : 'سيبدأ السؤال فور اختيار المضيف.')
+                    ? (isHost ? 'اضغط على أحد أرقام النقاط في لوحة الفئات.' : 'سيبدأ السؤال فور اختيار المضيف.')
                     : 'سيظهر السؤال للجميع في نفس اللحظة.'}
                 </p>
+                {hostControls}
               </div>
             )}
           </div>
@@ -297,11 +337,12 @@ export default function GameScreen({
                 return (
                   <div
                     key={message.messageId}
-                    className={`chat-message ${correct ? 'correct' : ''} ${isMine ? 'mine' : ''}`}
+                    className={`chat-message ${correct ? 'correct' : ''} ${isMine ? 'mine' : ''} ${message.private ? 'private-wrong' : ''}`}
                   >
                     <div className="chat-meta">
                       <strong>{message.name}</strong>
                       {correct && <span className="chat-badge">إجابة صحيحة</span>}
+                      {message.private && <span className="chat-badge private-badge">محاولة خاطئة — تظهر لك فقط</span>}
                       {correct?.responseMs !== undefined && (
                         <span className="chat-winner-time">
                           {message.name} — {formatResponseTime(correct.responseMs)}

@@ -55,7 +55,9 @@ export default function App() {
   const initialSession = useMemo(() => readSession(), []);
   const [theme, setTheme] = useState(readTheme);
   const [muted, setMuted] = useState(readMuted);
-  const [connected, setConnected] = useState(socket.connected);
+  // 'connecting' until the first connect/disconnect, so a first-time
+  // visitor sees "جاري الاتصال" instead of "انقطع الاتصال".
+  const [connection, setConnection] = useState(socket.connected ? 'online' : 'connecting');
   const [room, setRoom] = useState(null);
   const [playerId, setPlayerId] = useState(null);
   const [session, setSession] = useState(null);
@@ -247,11 +249,13 @@ export default function App() {
 
   useEffect(() => {
     const onConnect = () => {
-      setConnected(true);
+      setConnection('online');
       syncClock();
       if (sessionRef.current) resumeWithSession(sessionRef.current);
     };
-    const onDisconnect = () => setConnected(false);
+    const onDisconnect = () => setConnection('offline');
+    const onConnectError = () => setConnection('offline');
+    const onReconnectAttempt = () => setConnection('connecting');
     const onRoomState = (state) => {
       setRoom(state);
       if (state.phase === 'lobby') {
@@ -386,6 +390,8 @@ export default function App() {
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
+    socket.on('connect_error', onConnectError);
+    socket.io.on('reconnect_attempt', onReconnectAttempt);
     socket.on('room:state', onRoomState);
     socket.on('game:started', onGameStarted);
     socket.on('question:started', onQuestionStarted);
@@ -400,14 +406,18 @@ export default function App() {
     socket.on('server:error', onServerError);
 
     if (socket.connected) {
-      setConnected(true);
+      setConnection('online');
       syncClock();
       if (sessionRef.current) resumeWithSession(sessionRef.current);
+    } else if (!socket.active) {
+      socket.connect();
     }
 
     return () => {
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
+      socket.off('connect_error', onConnectError);
+      socket.io.off('reconnect_attempt', onReconnectAttempt);
       socket.off('room:state', onRoomState);
       socket.off('game:started', onGameStarted);
       socket.off('question:started', onQuestionStarted);
@@ -487,6 +497,13 @@ export default function App() {
     if (!room) return;
     socket.emit('game:select', { category, points, side }, (response) => {
       if (!response?.ok) showNotice(response?.error?.message || 'تعذر اختيار السؤال');
+    });
+  };
+
+  const handleHostControl = (event) => {
+    if (!room) return;
+    socket.emit(event, {}, (response) => {
+      if (!response?.ok) showNotice(response?.error?.message || 'تعذر تنفيذ الإجراء');
     });
   };
 
@@ -570,6 +587,7 @@ export default function App() {
         offsetMs={offsetMs}
         onSelectQuestion={handleSelectQuestion}
         onSendAnswer={handleSendAnswer}
+        onHostControl={handleHostControl}
         notice={notice}
       />
     );
@@ -583,7 +601,7 @@ export default function App() {
         onToggleTheme={() => setTheme((value) => (value === 'dark' ? 'light' : 'dark'))}
         muted={muted}
         onToggleMute={() => setMuted((value) => !value)}
-        connected={connected}
+        connection={connection}
         onLeave={handleLeave}
       />
       {screen}
