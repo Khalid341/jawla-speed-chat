@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 
 export default memo(function TopBar({
   roomCode,
@@ -10,6 +10,20 @@ export default memo(function TopBar({
   waking,
   onLeave,
 }) {
+  // Two-tap leave: one accidental tap mid-game used to drop the player.
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const leaveTimer = useRef(null);
+  useEffect(() => () => clearTimeout(leaveTimer.current), []);
+  const handleLeave = () => {
+    if (confirmLeave) {
+      clearTimeout(leaveTimer.current);
+      setConfirmLeave(false);
+      onLeave();
+      return;
+    }
+    setConfirmLeave(true);
+    leaveTimer.current = setTimeout(() => setConfirmLeave(false), 3000);
+  };
   const connectionLabel = connection === 'online'
     ? 'متصل'
     : waking
@@ -45,8 +59,8 @@ export default memo(function TopBar({
           {muted ? 'تشغيل الصوت' : 'كتم الصوت'}
         </button>
         {roomCode && (
-          <button type="button" className="icon-btn danger" onClick={onLeave}>
-            مغادرة
+          <button type="button" className="icon-btn danger" onClick={handleLeave}>
+            {confirmLeave ? 'متأكد؟ اضغط مرة ثانية' : 'مغادرة'}
           </button>
         )}
       </div>

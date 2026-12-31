@@ -4,6 +4,7 @@ export default function ResultsScreen({
   playerId,
   isHost,
   onRematch,
+  onBackToLobby,
   onLeave,
   busy,
   notice,
@@ -85,9 +86,14 @@ export default function ResultsScreen({
 
       <section className="results-actions">
         {isHost ? (
-          <button type="button" className="btn primary big" onClick={onRematch} disabled={busy}>
-            {busy ? 'جاري تجهيز الجولة...' : 'جولة جديدة بنفس الفئات'}
-          </button>
+          <>
+            <button type="button" className="btn primary big" onClick={onRematch} disabled={busy}>
+              {busy ? 'جاري تجهيز الجولة...' : 'جولة جديدة بنفس الفئات'}
+            </button>
+            <button type="button" className="btn ghost" onClick={onBackToLobby} disabled={busy}>
+              تغيير الفئات (رجوع للوبي)
+            </button>
+          </>
         ) : (
           <div className="waiting-box">بانتظار المضيف لبدء جولة جديدة...</div>
         )}

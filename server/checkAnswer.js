@@ -15,6 +15,9 @@ export function normalizeArabic(input) {
   value = value.replace(DIACRITICS, '').replace(TATWEEL, '');
   value = value.replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
     .replace(/ؤ/g, 'و').replace(/ئ/g, 'ي').replace(/ء/g, '');
+  // Keep ++ and # meaningful (C vs C++ vs C#): stripping them made all
+  // three normalize to the same answer and top-5 slots ambiguous.
+  value = value.replace(/\+\+/g, ' بلس بلس ').replace(/#/g, ' شارب ');
   value = value.replace(NON_WORD, ' ').replace(/\s+/g, ' ').trim();
   return value;
 }
@@ -315,7 +318,11 @@ function checkTop5(input, question) {
     if (best) matches.push({ ...best, slotIndex, slotRank: slot.rank, slotPoints: slot.points });
   });
   if (!matches.length) return { correct: false, reason: 'WRONG' };
-  const exact = matches.filter((match) => match.distance === 0);
+  // A literal exact match wins outright: smart matching also reports
+  // distance 0 for partial token matches ("أفاتار" vs the "أفاتار 2" slot),
+  // which used to make even the exact slot answer AMBIGUOUS (269 of 6,470
+  // slot answers could never be accepted).
+  const exact = matches.filter((match) => match.reason === 'CORRECT_EXACT');
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) return { correct: false, reason: 'AMBIGUOUS' };
   matches.sort((a, b) => a.distance - b.distance);

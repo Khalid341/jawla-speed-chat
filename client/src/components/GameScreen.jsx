@@ -93,12 +93,15 @@ const ChatMessages = memo(function ChatMessages({ messages, correctEvents, playe
 // not the board/chat/leaderboard. Remounted per question via `key`.
 function AnswerForm({ canAnswer, questionId, onSendAnswer }) {
   const [text, setText] = useState('');
-  const submit = (event) => {
+  const submit = async (event) => {
     event.preventDefault();
     const value = text.trim();
     if (!value || !canAnswer || !questionId) return;
-    onSendAnswer(value, questionId);
     setText('');
+    // Rejected (rate limit / attempts / stale): give the text back so the
+    // player doesn't retype it from scratch.
+    const accepted = await onSendAnswer(value, questionId);
+    if (!accepted) setText((current) => current || value);
   };
   return (
     <form className="chat-form" onSubmit={submit}>
@@ -262,20 +265,22 @@ export default function GameScreen({
   const isHost = room.hostId === playerId;
   // Stable per question: awarding closest must not resurrect a sheet the
   // player already dismissed (the notice + leaderboard still confirm it).
-  const revealKey = reveal ? `${question?.id || ''}:${reveal.reason || ''}` : '';
+  const revealKey = reveal ? `${room.round}:${questionIndex}:${question?.id || ''}:${reveal.reason || ''}` : '';
   const isBoardPhase = phase === 'board';
   const boardSlots = Array.isArray(room.board) ? room.board : [];
+  const questionKey = `${room.round}:${questionIndex}:${question?.id || ''}`;
   useEffect(() => {
     setImageOpen(false);
-  }, [question?.id]);
-  const currentImageState = imageState.id === question?.id ? imageState.state : 'loading';
+  }, [questionKey]);
+  const currentImageState = imageState.id === questionKey ? imageState.state : 'loading';
 
   // When a tile (200/400/600) is picked, bring the question to the top of
   // the viewport immediately — the player should never scroll to find it.
   useEffect(() => {
     if (phase !== 'question' || !question?.id) return;
-    if (scrolledQuestionRef.current === question.id) return;
-    scrolledQuestionRef.current = question.id;
+    const scrollKey = `${room.round}:${questionIndex}:${question.id}`;
+    if (scrolledQuestionRef.current === scrollKey) return;
+    scrolledQuestionRef.current = scrollKey;
     const card = questionCardRef.current;
     if (!card) return;
     const frame = requestAnimationFrame(() => {
@@ -286,7 +291,7 @@ export default function GameScreen({
       card.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
     });
     return () => cancelAnimationFrame(frame);
-  }, [phase, question?.id]);
+  }, [phase, question?.id, questionIndex, room.round]);
 
   useEffect(() => {
     if (!imageOpen && !confirmEnd) return undefined;
@@ -429,8 +434,8 @@ export default function GameScreen({
                         decoding="async"
                         referrerPolicy="no-referrer"
                         style={currentImageState === 'loading' ? { display: 'none' } : undefined}
-                        onLoad={() => setImageState({ id: question.id, state: 'loaded' })}
-                        onError={() => setImageState({ id: question.id, state: 'error' })}
+                        onLoad={() => setImageState({ id: questionKey, state: 'loaded' })}
+                        onError={() => setImageState({ id: questionKey, state: 'error' })}
                       />
                     )}
                     {currentImageState === 'loaded' && (
@@ -523,7 +528,7 @@ export default function GameScreen({
             />
 
             <AnswerForm
-              key={question?.id || 'none'}
+              key={question ? questionKey : 'none'}
               canAnswer={canAnswer}
               questionId={question?.id}
               onSendAnswer={onSendAnswer}

@@ -2,6 +2,18 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import { copyText, inviteLinkFor } from '../utils.js';
 import CategoryIcon from './CategoryIcon.jsx';
 
+// Arabic-insensitive search: ة/ه, ي/ى and hamza variants shouldn't hide
+// a category ("اسلاميات" must find "إسلاميات").
+function normalizeSearch(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .trim();
+}
+
 // Memoized: toggling one category (or a player joining) must not re-render
 // all ~190 category buttons and their images — that was the lobby lag.
 const CategoryButton = memo(function CategoryButton({ category, active, disabled, onToggle }) {
@@ -56,6 +68,7 @@ function QuestionCountSlider({ value, disabled, onCommit }) {
         aria-label="عدد الأسئلة"
         onChange={(event) => change(Number(event.target.value))}
         onPointerUp={() => { clearTimeout(timerRef.current); onCommit(local); }}
+        onBlur={() => { clearTimeout(timerRef.current); onCommit(local); }}
         disabled={disabled}
       />
       <div className="range-labels"><span>6</span><span>36 (الكل)</span></div>
@@ -104,12 +117,12 @@ export default function LobbyScreen({
   // Defer filtering ~190 categories so typing in search stays responsive.
   const deferredSearch = useDeferredValue(categorySearch);
   const visibleGroups = useMemo(() => {
-    const term = deferredSearch.trim().toLowerCase();
+    const term = normalizeSearch(deferredSearch);
     return groupedCategories.groups
       .filter(([groupName]) => activeGroup === 'all' || activeGroup === groupName)
       .map(([groupName, list]) => [
         groupName,
-        list.filter((category) => !term || category.name.toLowerCase().includes(term)),
+        list.filter((category) => !term || normalizeSearch(category.name).includes(term)),
       ])
       .filter(([, list]) => list.length > 0);
   }, [groupedCategories, activeGroup, deferredSearch]);
@@ -141,6 +154,13 @@ export default function LobbyScreen({
     if (!isHost) return;
     onUpdateSettings({ antiSpam: { ...antiSpam, ...patch } });
   };
+
+  // If the library reloads and the active group disappears, fall back to all.
+  useEffect(() => {
+    if (activeGroup !== 'all' && !groupedCategories.groups.some(([name]) => name === activeGroup)) {
+      setActiveGroup('all');
+    }
+  }, [activeGroup, groupedCategories]);
 
   const players = room.players || [];
   const link = inviteLinkFor(room.code);

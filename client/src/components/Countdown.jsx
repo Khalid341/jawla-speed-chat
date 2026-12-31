@@ -20,7 +20,7 @@ export default function Countdown({ endsAt, offsetMs, durationMs }) {
 
   const remaining = Math.max(0, endsAt - now);
   const percent = durationMs > 0 ? Math.max(0, Math.min(100, (remaining / durationMs) * 100)) : 0;
-  const urgent = remaining <= 5000;
+  const urgent = remaining > 0 && remaining <= 5000;
   const totalSeconds = Math.max(1, Math.ceil((durationMs || 0) / 1000));
   const remainingSeconds = Math.max(0, Math.ceil(remaining / 1000));
 

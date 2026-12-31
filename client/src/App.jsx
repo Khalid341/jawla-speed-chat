@@ -282,14 +282,17 @@ export default function App() {
     setPlayerId(response.playerId);
     setRoom(state);
     setError('');
-    if (!resume) {
+    prevPhaseRef.current = null;
+    if (!resume || (state?.phase !== 'question' && state?.phase !== 'reveal')) {
       setQuestionInfo(null);
       setMessages([]);
       setCorrectEvents({});
       setTop5Winners({});
       setReveal(null);
       setStandings(null);
-    } else if (state?.question) {
+    }
+    if (resume && state?.phase === 'reveal' && state.reveal) setReveal(state.reveal);
+    if (resume && state?.question) {
       setQuestionInfo((previous) => ({
         ...(previous || {}),
         question: state.question,
@@ -338,17 +341,20 @@ export default function App() {
   }, [initialSession, urlRoom]);
 
   const categoriesLoadedRef = useRef(false);
+  const categoriesFetchingRef = useRef(false);
   const fetchCategories = useCallback(() => {
-    if (categoriesLoadedRef.current) return;
+    if (categoriesLoadedRef.current || categoriesFetchingRef.current) return;
+    categoriesFetchingRef.current = true;
     fetch(`${SERVER_URL}/api/category-library`)
-      .then((response) => response.json())
+      .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         if (Array.isArray(data?.categories) && data.categories.length) {
           categoriesLoadedRef.current = true;
           setCategories(data.categories);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { categoriesFetchingRef.current = false; });
   }, []);
   useEffect(() => { fetchCategories(); }, [fetchCategories]);
 
@@ -542,6 +548,22 @@ export default function App() {
       window.history.replaceState(null, '', '/');
     };
     const onServerError = (payload) => showNotice(payload?.message || 'حدث خطأ في السيرفر');
+    // Same player resumed in another tab: this tab must stop acting (and
+    // must not auto-resume and fight the other tab). localStorage is
+    // shared with the winning tab, so only clear in-memory state.
+    const onSessionReplaced = (payload) => {
+      sessionRef.current = null;
+      setSession(null);
+      setRoom(null);
+      setPlayerId(null);
+      setQuestionInfo(null);
+      setMessages([]);
+      setReveal(null);
+      setStandings(null);
+      prevPhaseRef.current = null;
+      showNotice(payload?.message || 'فتحت اللعبة في نافذة ثانية — هذي النافذة توقفت');
+      window.history.replaceState(null, '', '/');
+    };
     // A category pool was fully played and reset on the server: drop those
     // ids locally so future rooms exclude only what was replayed since.
     const onPoolReset = (payload) => forgetQuestions(payload?.questionIds);
@@ -563,6 +585,7 @@ export default function App() {
     socket.on('question:closestAwarded', onClosestAwarded);
     socket.on('room:closed', onRoomClosed);
     socket.on('server:error', onServerError);
+    socket.on('session:replaced', onSessionReplaced);
     socket.on('questions:poolReset', onPoolReset);
 
     if (socket.connected) {
@@ -591,6 +614,7 @@ export default function App() {
       socket.off('question:closestAwarded', onClosestAwarded);
       socket.off('room:closed', onRoomClosed);
       socket.off('server:error', onServerError);
+      socket.off('session:replaced', onSessionReplaced);
       socket.off('questions:poolReset', onPoolReset);
     };
   }, [fetchCategories, forgetQuestions, playTone, rememberQuestion, resumeWithSession, saveSession, showNotice, syncClock]);
@@ -607,8 +631,9 @@ export default function App() {
     }
     setBusy(true);
     setError('');
-    socket.emit('room:create', { displayName: name, playedQuestionIds: getHistory().ids }, (response) => {
+    socket.timeout(10000).emit('room:create', { displayName: name, playedQuestionIds: getHistory().ids }, (error, response) => {
       setBusy(false);
+      if (error) { setError('السيرفر ما رد — حاول مرة ثانية'); return; }
       applyAuthAck(response, name, false);
     });
   };
@@ -620,8 +645,9 @@ export default function App() {
     }
     setBusy(true);
     setError('');
-    socket.emit('room:join', { roomCode: code, displayName: name }, (response) => {
+    socket.timeout(10000).emit('room:join', { roomCode: code, displayName: name }, (error, response) => {
       setBusy(false);
+      if (error) { setError('السيرفر ما رد — حاول مرة ثانية'); return; }
       applyAuthAck(response, name, false);
     });
   };
@@ -635,11 +661,12 @@ export default function App() {
         return;
       }
       setBusy(true);
-      socket.emit(
+      socket.timeout(10000).emit(
         'room:join',
         { roomCode: saved.roomCode, resumeToken: saved.resumeToken },
-        (response) => {
+        (error, response) => {
           setBusy(false);
+          if (error) { setError('السيرفر ما رد — حاول مرة ثانية'); return; }
           if (!applyAuthAck(response, saved.name, true)
             && response?.error?.code === 'ROOM_NOT_FOUND') {
             saveSession(null);
@@ -654,8 +681,10 @@ export default function App() {
 
   const handleUpdateSettings = useCallback((patch) => {
     if (!sessionRef.current) return;
-    socket.emit('room:settings:update', patch, (response) => {
-      if (!response?.ok) {
+    socket.timeout(6000).emit('room:settings:update', patch, (error, response) => {
+      if (error) {
+        showNotice('السيرفر ما رد على تحديث الإعدادات — حاول مرة ثانية');
+      } else if (!response?.ok) {
         showNotice(response?.error?.message || 'تعذر تحديث الإعدادات');
       } else if (response.room) {
         setRoom(response.room);
@@ -666,18 +695,30 @@ export default function App() {
   const handleStart = () => {
     if (!room) return;
     setBusy(true);
-    socket.emit('game:start', {}, (response) => {
+    socket.timeout(8000).emit('game:start', {}, (error, response) => {
       setBusy(false);
-      if (!response?.ok) showNotice(response?.error?.message || 'تعذر بدء الجولة');
+      if (error) showNotice('السيرفر ما رد — حاول مرة ثانية');
+      else if (!response?.ok) showNotice(response?.error?.message || 'تعذر بدء الجولة');
     });
   };
 
   const handleRematch = () => {
     if (!room) return;
     setBusy(true);
-    socket.emit('game:rematch', {}, (response) => {
+    socket.timeout(8000).emit('game:rematch', {}, (error, response) => {
       setBusy(false);
-      if (!response?.ok) showNotice(response?.error?.message || 'تعذر بدء جولة جديدة');
+      if (error) showNotice('السيرفر ما رد — حاول مرة ثانية');
+      else if (!response?.ok) showNotice(response?.error?.message || 'تعذر بدء جولة جديدة');
+    });
+  };
+
+  const handleBackToLobby = () => {
+    if (!room) return;
+    setBusy(true);
+    socket.timeout(8000).emit('game:lobby', {}, (error, response) => {
+      setBusy(false);
+      if (error) showNotice('السيرفر ما رد — حاول مرة ثانية');
+      else if (!response?.ok) showNotice(response?.error?.message || 'تعذر الرجوع للوبي');
     });
   };
 
@@ -716,14 +757,22 @@ export default function App() {
     });
   }), [showNotice]);
 
-  const handleSendAnswer = useCallback((text, questionId) => {
+  const handleSendAnswer = useCallback((text, questionId) => new Promise((resolve) => {
     const clientMessageId = createClientMessageId();
-    socket.emit('chat:send', { questionId, clientMessageId, text }, (response) => {
+    socket.timeout(6000).emit('chat:send', { questionId, clientMessageId, text }, (error, response) => {
+      if (error) {
+        showNotice('السيرفر ما رد على الإجابة — حاول مرة ثانية');
+        resolve(false);
+        return;
+      }
       if (!response?.ok) {
         showNotice(response?.error?.message || 'تعذر إرسال الإجابة');
+        resolve(false);
+        return;
       }
+      resolve(true);
     });
-  }, [showNotice]);
+  }), [showNotice]);
 
   const handleLeave = useCallback(() => {
     socket.emit('room:leave', {}, () => {});
@@ -737,6 +786,7 @@ export default function App() {
     setReveal(null);
     setStandings(null);
     setError('');
+    prevPhaseRef.current = null;
     window.history.replaceState(null, '', '/');
   }, [saveSession]);
 
@@ -787,6 +837,7 @@ export default function App() {
         playerId={playerId}
         isHost={isHost}
         onRematch={handleRematch}
+        onBackToLobby={handleBackToLobby}
         onLeave={handleLeave}
         busy={busy}
         notice={notice}

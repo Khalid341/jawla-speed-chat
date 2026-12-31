@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { Server } from 'socket.io';
-import { answerSimilarity, checkAnswer, getTop5Slots } from './checkAnswer.js';
+import { answerSimilarity, checkAnswer, getTop5Slots, normalizeArabic } from './checkAnswer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const questions = JSON.parse(readFileSync(join(__dirname, 'questions.json'), 'utf8'));
@@ -58,7 +58,7 @@ app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
 // Bump on every server change so a stale deploy is visible at a glance:
 // if /health has no `version`, Render is still running old code.
-const SERVER_VERSION = '2027-01-01.7-audit-fixes';
+const SERVER_VERSION = '2027-01-01.8-audit-fixes-2';
 app.get('/health', (_request, response) => {
   response.json({
     ok: true,
@@ -106,7 +106,7 @@ const io = new Server(httpServer, {
 });
 const rooms = new Map();
 
-const cleanName = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').slice(0, MAX_NAME);
+const cleanName = (value) => [...(typeof value === 'string' ? value : '').trim().replace(/\s+/g, ' ')].slice(0, MAX_NAME).join('');
 const nameKey = (value) => cleanName(value).toLowerCase();
 const normalizeCode = (value) => String(value ?? '').trim().toUpperCase();
 const ok = (data = {}) => ({ ok: true, ...data });
@@ -150,8 +150,23 @@ function createPlayer(name, joinOrder) {
 // Keep only real question ids from a client-sent played history.
 function sanitizeHistoryIds(value) {
   if (!Array.isArray(value)) return [];
-  const ids = [...new Set(value.map(String))].filter((id) => QUESTION_BY_ID.has(id));
+  const ids = [...new Set(value.slice(-MAX_HISTORY_IDS * 2).map(String))].filter((id) => QUESTION_BY_ID.has(id));
   return ids.slice(-MAX_HISTORY_IDS);
+}
+
+// Exact-content fingerprint: a few text questions exist twice under
+// different ids (e.g. أكمل المثل), so id-only exclusion let the same
+// question repeat. Image questions differ by image/answer, so generic
+// prompts ("مين هذا اللاعب؟") stay distinct.
+const contentKeyCache = new Map();
+function contentKey(question) {
+  let key = contentKeyCache.get(question.id);
+  if (key) return key;
+  const answer = getCanonicalAnswer(question);
+  const answerText = Array.isArray(answer) ? answer.join('|') : String(answer ?? '');
+  key = [question.category, normalizeArabic(question.question || ''), normalizeArabic(answerText), normalizeImageUrl(question) || ''].join('|');
+  contentKeyCache.set(question.id, key);
+  return key;
 }
 
 function createRoom(code, hostPlayer, playedQuestionIds = []) {
@@ -171,6 +186,7 @@ function createRoom(code, hostPlayer, playedQuestionIds = []) {
     // restart) doesn't make questions repeat. A category+points pool that
     // is fully exhausted resets itself in selectBoardQuestion.
     usedQuestionIds: new Set(playedQuestionIds),
+    usedContentKeys: new Set(playedQuestionIds.map((id) => QUESTION_BY_ID.get(id)).filter(Boolean).map(contentKey)),
     revealTimer: null,
     timerToken: 0,
     createdAt: Date.now(),
@@ -290,8 +306,18 @@ function emitRoom(room, event, payload) {
 }
 
 function bindSocket(socket, room, player) {
+  // Same player resuming in a second tab/socket: the old socket must not
+  // keep acting as the player (both could answer / use host controls).
+  if (player.socketId && player.socketId !== socket.id) {
+    const previous = io.sockets.sockets.get(player.socketId);
+    if (previous) {
+      previous.emit('session:replaced', { message: 'فتحت اللعبة في نافذة ثانية — هذي النافذة توقفت' });
+      previous.disconnect(true);
+    }
+  }
   socket.data.roomCode = room.code;
   socket.data.playerId = player.id;
+  player.left = false;
   player.socketId = socket.id;
   player.connected = true;
   socket.join(room.code);
@@ -319,10 +345,12 @@ function detachSocket(socket, { explicit = false } = {}) {
     if (player && player.socketId === socket.id) {
       player.connected = false;
       player.socketId = null;
-      // Leaving the lobby on purpose removes the player entirely, so the
-      // name is free again and no ghost sits in the player list. Mid-game
-      // the record (and score) stays for a possible resume.
-      if (explicit && oldRoom.phase === 'lobby') oldRoom.players.delete(player.id);
+      // Leaving on purpose removes the player entirely, so the name is
+      // free again and no ghost blocks rejoining with the same name
+      // (disconnects still keep the record for resume). Finished rooms
+      // keep the player so final standings don't change for everyone.
+      if (explicit && oldRoom.phase !== 'finished') oldRoom.players.delete(player.id);
+      else if (explicit) player.left = true; // finished: keep standings, drop on rematch/lobby
       if (oldRoom.hostId === player.id) migrateHost(oldRoom);
       oldRoom.lastActivity = Date.now();
       emitRoom(oldRoom, 'room:state', roomState(oldRoom));
@@ -478,6 +506,7 @@ function startQuestion(room, question) {
   clearRevealTimer(room);
   if (room.current?.timer) clearTimeout(room.current.timer);
   room.usedQuestionIds.add(question.id);
+  room.usedContentKeys.add(contentKey(question));
   room.phase = 'question';
   const now = Date.now();
   const mono = performance.now();
@@ -524,15 +553,20 @@ function selectBoardQuestion(room, category, points, side) {
     item.category === category && item.points === points && item.side === side && !item.used
   ));
   if (!slot) return fail('SLOT_UNAVAILABLE', 'هذا السؤال مستخدم بالفعل');
-  let pool = questions.filter((question) => question.category === category && question.points === points);
+  // Top-5 categories also hold 500-point questions (147 of them) that no
+  // board tile could ever serve; include them in every tier's pool and
+  // serve at the slot's points (below).
+  let pool = questions.filter((question) => question.category === category
+    && (question.points === points || (question.type === 'top5' && question.points === 500)));
   if (!pool.length) pool = questions.filter((question) => question.category === category);
-  let available = pool.filter((question) => !room.usedQuestionIds.has(question.id));
+  let available = pool.filter((question) => !room.usedQuestionIds.has(question.id)
+    && !room.usedContentKeys.has(contentKey(question)));
   if (!available.length) {
     // Whole pool already played: reset just this category+points pool so
     // the game can continue, and tell clients to drop these ids from
     // their local played history (the question about to be served is
     // re-added by question:started).
-    for (const question of pool) room.usedQuestionIds.delete(question.id);
+    for (const question of pool) { room.usedQuestionIds.delete(question.id); room.usedContentKeys.delete(contentKey(question)); }
     available = pool;
     emitRoom(room, 'questions:poolReset', { questionIds: pool.map((question) => question.id) });
   }
@@ -578,7 +612,8 @@ function startGame(room) {
     }
   }
   room.answeredCount = 0;
-  for (const player of room.players.values()) {
+  for (const player of [...room.players.values()]) {
+    if (player.left) { room.players.delete(player.id); continue; }
     if (!player.spectator) {
       player.score = 0;
       player.fastestWins = 0;
@@ -623,7 +658,8 @@ function applySettings(room, payload) {
     }
   }
   if (input.categories !== undefined) {
-    const categories = Array.isArray(input.categories) ? [...new Set(input.categories.map(String))] : null;
+    const categories = Array.isArray(input.categories) && input.categories.length <= 6
+      ? [...new Set(input.categories.map(String))] : null;
     if (!categories || categories.length > 6 || !categories.every((category) => CATEGORIES.includes(category))) {
       return fail('INVALID_CATEGORIES', 'اختر حتى 6 فئات صحيحة');
     }
@@ -661,13 +697,16 @@ function applySettings(room, payload) {
     next.antiSpam = {
       enabled: antiSpam.enabled !== false,
       mode: antiSpam.mode === 'maxAttempts' || antiSpam.mode === 'attempts' ? 'maxAttempts' : 'cooldown',
-      cooldownMs: Math.max(0, Math.min(5000, Number(antiSpam.cooldownMs) || 1000)),
-      maxAttempts: Math.max(1, Math.min(20, Number(antiSpam.maxAttempts) || 3)),
+      cooldownMs: Math.max(0, Math.min(5000, Number.isFinite(Number(antiSpam.cooldownMs)) ? Number(antiSpam.cooldownMs) : 1000)),
+      maxAttempts: Math.max(1, Math.min(20, Number.isFinite(Number(antiSpam.maxAttempts)) ? Number(antiSpam.maxAttempts) : 3)),
     };
   }
   if (input.manualQuestionIds !== undefined) {
     if (!Array.isArray(input.manualQuestionIds)) {
       return fail('INVALID_QUESTIONS', 'قائمة الأسئلة غير صحيحة');
+    }
+    if (input.manualQuestionIds.length > 30) {
+      return fail('INVALID_QUESTIONS', 'اختر 30 سؤالًا كحد أقصى');
     }
     const ids = [...new Set(input.manualQuestionIds.map(String))];
     if (ids.length > 30) {
@@ -700,7 +739,7 @@ io.on('connection', (socket) => {
     if (rooms.size >= MAX_ROOMS) return ackSafe(ack, fail('SERVER_BUSY', 'السيرفر مشغول الحين، حاول بعد شوي'));
     const name = cleanName(payload?.displayName ?? payload?.name);
     if (!name) return ackSafe(ack, fail('INVALID_NAME', 'أدخل اسمًا صحيحًا'));
-    detachSocket(socket);
+    detachSocket(socket, { explicit: true });
     const code = generateRoomCode();
     const hostPlayer = createPlayer(name, 1);
     const playedQuestionIds = sanitizeHistoryIds(payload?.playedQuestionIds);
@@ -729,7 +768,7 @@ io.on('connection', (socket) => {
     if (token) {
       const existing = [...room.players.values()].find((player) => player.resumeToken === token);
       if (existing) {
-        if (socket.data?.roomCode && socket.data.roomCode !== room.code) detachSocket(socket);
+        if (socket.data?.roomCode && socket.data.roomCode !== room.code) detachSocket(socket, { explicit: true });
         bindSocket(socket, room, existing);
         room.lastActivity = Date.now();
         const state = roomState(room);
@@ -753,11 +792,11 @@ io.on('connection', (socket) => {
     const name = cleanName(payload?.displayName ?? payload?.name);
     if (!name) return ackSafe(ack, fail('INVALID_NAME', 'أدخل اسمًا صحيحًا'));
     const key = nameKey(name);
-    if ([...room.players.values()].some((player) => nameKey(player.name) === key)) {
+    if ([...room.players.values()].some((player) => !player.left && nameKey(player.name) === key)) {
       return ackSafe(ack, fail('NAME_TAKEN', 'الاسم مستخدم'));
     }
-    detachSocket(socket);
-    const player = createPlayer(name, room.players.size + 1);
+    detachSocket(socket, { explicit: true });
+    const player = createPlayer(name, Math.max(0, ...[...room.players.values()].map((p) => p.joinOrder)) + 1);
     room.players.set(player.id, player);
     bindSocket(socket, room, player);
     room.lastActivity = Date.now();
@@ -911,6 +950,27 @@ io.on('connection', (socket) => {
     ackSafe(ack, ok({ round: room.round }));
   });
 
+  // Back to the lobby after results so the host can change categories
+  // without everyone leaving and rejoining a new room.
+  socket.on('game:lobby', (_payload, ack) => {
+    const room = requireHost(socket, ack);
+    if (!room) return;
+    if (room.phase !== 'finished') return ackSafe(ack, fail('INVALID_PHASE', 'الرجوع للوبي متاح بعد انتهاء الجولة'));
+    clearRevealTimer(room);
+    if (room.current?.timer) clearTimeout(room.current.timer);
+    room.current = null;
+    room.board = null;
+    room.questionList = [];
+    room.answeredCount = 0;
+    for (const player of [...room.players.values()]) {
+      if (player.left) room.players.delete(player.id);
+    }
+    room.phase = 'lobby';
+    room.lastActivity = Date.now();
+    emitRoom(room, 'room:state', roomState(room));
+    ackSafe(ack, ok({ lobby: true }));
+  });
+
   socket.on('clock:sync', (payload, ack) => {
     ackSafe(ack, ok({ serverNow: Date.now(), clientSentAt: Number(payload?.clientSentAt) || null }));
   });
@@ -921,7 +981,7 @@ io.on('connection', (socket) => {
     const player = room.players.get(socket.data?.playerId);
     if (!player) return ackSafe(ack, fail('NOT_IN_ROOM', 'أنت لست في الغرفة'));
     room.lastActivity = Date.now();
-    const text = String(payload?.text ?? '').trim();
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
     if (!text) return ackSafe(ack, fail('EMPTY_ANSWER', 'اكتب إجابة'));
     if (text.length > MAX_ANSWER) return ackSafe(ack, fail('ANSWER_TOO_LONG', 'الإجابة طويلة'));
     const current = room.current;
@@ -1090,7 +1150,7 @@ io.on('connection', (socket) => {
     const room = requireHost(socket, ack);
     if (!room) return;
     const ids = sanitizeHistoryIds(payload?.playedQuestionIds);
-    for (const id of ids) room.usedQuestionIds.add(id);
+    for (const id of ids) { room.usedQuestionIds.add(id); const q = QUESTION_BY_ID.get(id); if (q) room.usedContentKeys.add(contentKey(q)); }
     ackSafe(ack, ok({ excludedQuestions: room.usedQuestionIds.size }));
   });
 
