@@ -300,17 +300,17 @@ export default function LobbyScreen({
               </div>
 
               <div className="setting-block">
-                <span className="setting-label">عدد الأسئلة: <strong>{settings.questionCount}</strong></span>
+                <span className="setting-label">عدد الأسئلة: <strong>{settings.questionCount || 36}</strong>{(settings.questionCount || 36) >= 36 ? ' (كل خانات الفئات)' : ''}</span>
                 <input
                   type="range"
                   min="6"
                   max="36"
                   step="1"
-                  value={settings.questionCount || 12}
+                  value={settings.questionCount || 36}
                   onChange={(event) => isHost && onUpdateSettings({ questionCount: Number(event.target.value) })}
                   disabled={!isHost}
                 />
-                <div className="range-labels"><span>6</span><span>36</span></div>
+                <div className="range-labels"><span>6</span><span>36 (الكل)</span></div>
               </div>
 
               <div className="setting-block">

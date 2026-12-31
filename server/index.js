@@ -24,7 +24,11 @@ const CATEGORIES = [...new Set([
 const DEFAULT_SETTINGS = {
   categories: [],
   questionDuration: 20,
-  questionCount: 12,
+  // Default: play the whole board (6 categories x 6 slots = 36). The round
+  // never ends on a points threshold — only when the chosen question count
+  // is done, the board is exhausted, or the host ends it manually. A host
+  // who wants a shorter round lowers this in the lobby.
+  questionCount: 36,
   antiSpam: { enabled: true, mode: 'cooldown', cooldownMs: 1000, maxAttempts: 3 },
   scoring: 'top3',
   manualQuestionIds: [],
@@ -44,12 +48,12 @@ app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
 // Bump on every server change so a stale deploy is visible at a glance:
 // if /health has no `version`, Render is still running old code.
-const SERVER_VERSION = '2026-12-31.3-smart-closest-scroll';
+const SERVER_VERSION = '2026-12-31.4-full-board-default';
 app.get('/health', (_request, response) => {
   response.json({
     ok: true,
     version: SERVER_VERSION,
-    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award'],
+    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default'],
   });
 });
 app.get('/api/categories', (_request, response) => {
@@ -352,6 +356,8 @@ function scheduleRevealAdvance(room, current, delayMs) {
     if (room.current !== current || current.token !== token || room.phase !== 'reveal') return;
     room.revealTimer = null;
     const hasUnusedSlot = Array.isArray(room.board) && room.board.some((slot) => !slot.used);
+    // The ONLY automatic round end: chosen question count done (default is
+    // the full 36-slot board) or no slots left. Score never ends a round.
     const reachedQuestionCount = room.answeredCount >= roundQuestionTotal(room);
     if (hasUnusedSlot && !reachedQuestionCount) {
       room.current = null;
