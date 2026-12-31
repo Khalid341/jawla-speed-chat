@@ -26,6 +26,8 @@ export default function GameScreen({
 }) {
   const [text, setText] = useState('');
   const [imageOpen, setImageOpen] = useState(false);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [pendingAction, setPendingAction] = useState('');
   const chatEndRef = useRef(null);
 
   const question = questionInfo?.question || room.question;
@@ -37,7 +39,16 @@ export default function GameScreen({
     ?? room.timing?.duration
     ?? Number(room.settings?.questionDuration ?? room.settings?.duration ?? 20) * 1000;
   const questionIndex = questionInfo?.index ?? room.questionIndex ?? 0;
-  const questionTotal = questionInfo?.total ?? room.questionTotal ?? 0;
+  const serverTotal = questionInfo?.total ?? room.questionTotal ?? 0;
+  // The host's chosen count wins over a stale server total (old deploys
+  // always report the full 36-slot board).
+  const chosenTotal = Number(room.settings?.questionCount) || 0;
+  const questionTotal = chosenTotal > 0 && (serverTotal === 0 || chosenTotal < serverTotal)
+    ? chosenTotal
+    : serverTotal;
+  const progressPercent = questionTotal > 0
+    ? Math.min(100, Math.round(((questionIndex + (isReveal ? 1 : 0)) / questionTotal) * 100))
+    : 0;
   const leaderboard = room.leaderboard || room.players || [];
   const slotPoints = question?.slotPoints
     || Array(5).fill(Math.round((Number(question?.points) || 0) / 5));
@@ -79,13 +90,16 @@ export default function GameScreen({
   }, [question?.id]);
 
   useEffect(() => {
-    if (!imageOpen) return undefined;
+    if (!imageOpen && !confirmEnd) return undefined;
     const onKeyDown = (event) => {
-      if (event.key === 'Escape') setImageOpen(false);
+      if (event.key === 'Escape') {
+        setImageOpen(false);
+        setConfirmEnd(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [imageOpen]);
+  }, [imageOpen, confirmEnd]);
 
   const submit = (event) => {
     event.preventDefault();
@@ -154,28 +168,49 @@ export default function GameScreen({
     </section>
   ) : null;
 
+  const runHostAction = async (event) => {
+    if (pendingAction) return;
+    setPendingAction(event);
+    try {
+      await onHostControl(event);
+    } finally {
+      setPendingAction('');
+    }
+  };
+
   const hostControls = isHost && ['board', 'question', 'reveal'].includes(phase) ? (
-    <div className="host-controls">
-      <span className="eyebrow">تحكم المضيف</span>
-      {phase === 'question' && (
-        <>
-          <button type="button" className="btn ghost small" onClick={() => onHostControl('game:skip')}>
-            تخطي السؤال
-          </button>
-          <button type="button" className="btn ghost small" onClick={() => onHostControl('game:reveal')}>
-            إظهار الإجابة
-          </button>
-        </>
-      )}
-      <button
-        type="button"
-        className="btn ghost small danger"
-        onClick={() => {
-          if (window.confirm('إنهاء الجولة الآن وإظهار النتائج؟')) onHostControl('game:end');
-        }}
-      >
-        إنهاء الجولة
-      </button>
+    <div className="host-controls" role="group" aria-label="تحكم المضيف">
+      <span className="host-controls-label">تحكم المضيف</span>
+      <div className="host-controls-actions">
+        {phase === 'question' && (
+          <>
+            <button
+              type="button"
+              className="btn ghost host-btn"
+              disabled={Boolean(pendingAction)}
+              onClick={() => runHostAction('game:skip')}
+            >
+              {pendingAction === 'game:skip' ? 'جاري التخطي…' : 'تخطي السؤال'}
+            </button>
+            <button
+              type="button"
+              className="btn ghost host-btn"
+              disabled={Boolean(pendingAction)}
+              onClick={() => runHostAction('game:reveal')}
+            >
+              {pendingAction === 'game:reveal' ? 'جاري الإظهار…' : 'إظهار الإجابة'}
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="btn ghost host-btn danger"
+          disabled={Boolean(pendingAction)}
+          onClick={() => setConfirmEnd(true)}
+        >
+          {pendingAction === 'game:end' ? 'جاري الإنهاء…' : 'إنهاء الجولة'}
+        </button>
+      </div>
     </div>
   ) : null;
 
@@ -195,6 +230,16 @@ export default function GameScreen({
                   <span className="question-progress">
                     السؤال {questionIndex + 1} من {questionTotal}
                   </span>
+                </div>
+                <div
+                  className="round-progress"
+                  role="progressbar"
+                  aria-valuemin="0"
+                  aria-valuemax={questionTotal}
+                  aria-valuenow={Math.min(questionTotal, questionIndex + (isReveal ? 1 : 0))}
+                  aria-label="تقدّم الجولة"
+                >
+                  <div className="round-progress-fill" style={{ width: `${progressPercent}%` }} />
                 </div>
 
                 <h2 className="question-text">{question.question}</h2>
@@ -391,6 +436,42 @@ export default function GameScreen({
           {categoryBoard}
         </aside>
       </div>
+
+      {confirmEnd && (
+        <div
+          className="confirm-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تأكيد إنهاء الجولة"
+          onClick={() => setConfirmEnd(false)}
+        >
+          <div className="confirm-card" onClick={(event) => event.stopPropagation()}>
+            <h3>إنهاء الجولة الآن؟</h3>
+            <p className="muted">بتتوقف الأسئلة وتظهر النتائج النهائية لكل اللاعبين.</p>
+            <div className="confirm-actions">
+              <button
+                type="button"
+                className="btn primary danger-solid"
+                disabled={Boolean(pendingAction)}
+                onClick={async () => {
+                  setConfirmEnd(false);
+                  await runHostAction('game:end');
+                }}
+              >
+                نعم، أنهِ الجولة
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={Boolean(pendingAction)}
+                onClick={() => setConfirmEnd(false)}
+              >
+                لا، كمّل اللعب
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {imageOpen && question?.imageUrl && (
         <div

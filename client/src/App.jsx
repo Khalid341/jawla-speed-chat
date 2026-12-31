@@ -500,12 +500,33 @@ export default function App() {
     });
   };
 
-  const handleHostControl = (event) => {
-    if (!room) return;
-    socket.emit(event, {}, (response) => {
-      if (!response?.ok) showNotice(response?.error?.message || 'تعذر تنفيذ الإجراء');
+  // Host actions must never fail silently: if the server does not ack
+  // within 4s (e.g. it is still running an old deploy without these
+  // handlers), tell the host plainly instead of doing nothing.
+  const handleHostControl = (event) => new Promise((resolve) => {
+    if (!room) {
+      resolve(false);
+      return;
+    }
+    if (!socket.connected) {
+      showNotice('غير متصل بالسيرفر — انتظر رجوع الاتصال وحاول مرة ثانية');
+      resolve(false);
+      return;
+    }
+    socket.timeout(4000).emit(event, {}, (error, response) => {
+      if (error) {
+        showNotice('السيرفر ما رد على الإجراء — غالبًا نسخته المنشورة قديمة وتحتاج تحديث النشر في Render');
+        resolve(false);
+        return;
+      }
+      if (!response?.ok) {
+        showNotice(response?.error?.message || 'تعذر تنفيذ الإجراء');
+        resolve(false);
+        return;
+      }
+      resolve(true);
     });
-  };
+  });
 
   const handleSendAnswer = (text, questionId) => {
     const clientMessageId = createClientMessageId();

@@ -40,8 +40,15 @@ const CLIENT_ORIGIN = process.env.CLIENT_URL || '*';
 const app = express();
 app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
+// Bump on every server change so a stale deploy is visible at a glance:
+// if /health has no `version`, Render is still running old code.
+const SERVER_VERSION = '2026-12-31.2-host-controls-ui';
 app.get('/health', (_request, response) => {
-  response.json({ ok: true });
+  response.json({
+    ok: true,
+    version: SERVER_VERSION,
+    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses'],
+  });
 });
 app.get('/api/categories', (_request, response) => {
   response.json({ categories: CATEGORIES, library: CATEGORY_LIBRARY });

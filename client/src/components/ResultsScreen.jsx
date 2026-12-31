@@ -29,6 +29,21 @@ export default function ResultsScreen({
         ) : (
           <h1>انتهت الجولة</h1>
         )}
+        {rows.length >= 2 && (
+          <div className="podium" aria-label="منصة التتويج">
+            {rows.slice(0, 3).map((player, index) => (
+              <div
+                key={player.id}
+                className={`podium-step podium-${index + 1} ${player.id === playerId ? 'is-me' : ''}`}
+              >
+                <span className="podium-medal">{index + 1}</span>
+                <strong className="podium-name">{player.name}</strong>
+                <span className="podium-score">{player.score} نقطة</span>
+                <span className="podium-block" aria-hidden="true" />
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="card results-table-card">

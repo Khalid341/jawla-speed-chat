@@ -1,0 +1,16 @@
+# Render blueprint for the Jawla game server.
+# If the existing service was created manually, these settings must match it:
+# branch = main, root directory = server, auto-deploy = on.
+# A push to main only reaches production when auto-deploy is enabled;
+# otherwise use "Manual Deploy > Deploy latest commit" in the Render dashboard.
+services:
+  - type: web
+    name: jawla-speed-chat
+    runtime: node
+    plan: free
+    branch: main
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    autoDeploy: true
+    healthCheckPath: /health
