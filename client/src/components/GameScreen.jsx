@@ -29,8 +29,11 @@ export default function GameScreen({
   const [imageState, setImageState] = useState('loading');
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
-  const chatEndRef = useRef(null);
+  const [dismissedRevealKey, setDismissedRevealKey] = useState('');
+  const chatMessagesRef = useRef(null);
+  const chatPinnedRef = useRef(true);
   const questionCardRef = useRef(null);
+  const scrolledQuestionRef = useRef(null);
 
   const question = questionInfo?.question || room.question;
   const phase = room.phase;
@@ -57,6 +60,9 @@ export default function GameScreen({
   const selectedCategories = room.settings?.categories || [];
   const categoryByName = new Map((categories || []).map((category) => [category.name, category]));
   const isHost = room.hostId === playerId;
+  const revealKey = reveal
+    ? `${question?.id || ''}:${reveal.reason || ''}:${reveal.closestAwarded ? 'awarded' : ''}`
+    : '';
   const isBoardPhase = phase === 'board';
   const boardSlots = Array.isArray(room.board) ? room.board : [];
   const renderPointButton = (category, point, side) => {
@@ -80,11 +86,18 @@ export default function GameScreen({
     );
   };
 
+  // Auto-scroll ONLY inside the chat container. scrollIntoView here used to
+  // scroll the whole page on every answer, so the screen jumped whenever
+  // anyone guessed. Also respect a player who scrolled up to read history:
+  // only follow new messages while pinned near the bottom (or own message).
   useEffect(() => {
-    if (chatEndRef.current) {
-      chatEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const container = chatMessagesRef.current;
+    if (!container) return;
+    const last = messages[messages.length - 1];
+    if (chatPinnedRef.current || last?.playerId === playerId) {
+      container.scrollTop = container.scrollHeight;
     }
-  }, [messages.length, correctEvents]);
+  }, [messages, correctEvents, playerId]);
 
   useEffect(() => {
     setImageOpen(false);
@@ -96,10 +109,16 @@ export default function GameScreen({
   // the viewport immediately — the player should never scroll to find it.
   useEffect(() => {
     if (phase !== 'question' || !question?.id) return;
+    if (scrolledQuestionRef.current === question.id) return;
+    scrolledQuestionRef.current = question.id;
     const card = questionCardRef.current;
     if (!card) return;
     const frame = requestAnimationFrame(() => {
-      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const rect = card.getBoundingClientRect();
+      // Already looking at the question: don't move the screen at all.
+      if (rect.top >= 0 && rect.top <= window.innerHeight * 0.35) return;
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      card.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
     });
     return () => cancelAnimationFrame(frame);
   }, [phase, question?.id]);
@@ -197,26 +216,25 @@ export default function GameScreen({
     <div className="host-controls" role="group" aria-label="تحكم المضيف">
       <span className="host-controls-label">تحكم المضيف</span>
       <div className="host-controls-actions">
-        {phase === 'question' && (
-          <>
-            <button
-              type="button"
-              className="btn ghost host-btn"
-              disabled={Boolean(pendingAction)}
-              onClick={() => runHostAction('game:skip')}
-            >
-              {pendingAction === 'game:skip' ? 'جاري التخطي…' : 'تخطي السؤال'}
-            </button>
-            <button
-              type="button"
-              className="btn ghost host-btn"
-              disabled={Boolean(pendingAction)}
-              onClick={() => runHostAction('game:reveal')}
-            >
-              {pendingAction === 'game:reveal' ? 'جاري الإظهار…' : 'إظهار الإجابة'}
-            </button>
-          </>
-        )}
+        {/* Skip/reveal stay rendered (disabled outside the question phase)
+            so the host bar keeps the exact same height when an answer ends
+            the question — disappearing buttons used to shift the layout. */}
+        <button
+          type="button"
+          className="btn ghost host-btn"
+          disabled={Boolean(pendingAction) || phase !== 'question'}
+          onClick={() => runHostAction('game:skip')}
+        >
+          {pendingAction === 'game:skip' ? 'جاري التخطي…' : 'تخطي السؤال'}
+        </button>
+        <button
+          type="button"
+          className="btn ghost host-btn"
+          disabled={Boolean(pendingAction) || phase !== 'question'}
+          onClick={() => runHostAction('game:reveal')}
+        >
+          {pendingAction === 'game:reveal' ? 'جاري الإظهار…' : 'إظهار الإجابة'}
+        </button>
         <button
           type="button"
           className="btn ghost host-btn danger"
@@ -284,7 +302,7 @@ export default function GameScreen({
                     {imageState === 'loaded' && (
                       <button
                         type="button"
-                        className="btn ghost small"
+                        className="btn ghost small question-image-zoom"
                         onClick={() => setImageOpen(true)}
                       >
                         تكبير الصورة
@@ -328,93 +346,6 @@ export default function GameScreen({
 
                 {hostControls}
 
-                {reveal && (
-                  <div className="reveal-panel">
-                    <div className="reveal-head">
-                      <span className="badge success">انتهى السؤال</span>
-                      {reveal.reason === 'timeout' && <span className="muted">انتهى الوقت</span>}
-                      {reveal.reason === 'firstCorrect' && <span className="muted">أول إجابة صحيحة</span>}
-                      {reveal.reason === 'allFound' && <span className="muted">اكتملت الخانات الخمس</span>}
-                      {reveal.reason === 'skipped' && <span className="muted">تخطى المضيف السؤال</span>}
-                      {reveal.reason === 'revealed' && <span className="muted">أظهر المضيف الإجابة</span>}
-                    </div>
-                    {question.type === 'top5' && reveal.reason !== 'skipped' && reveal.slots?.length > 0 && (
-                      <div className="reveal-answer">
-                        <span>الإجابات الخمس</span>
-                        <strong>
-                          {reveal.slots.map((slot) => `${slot.rank}. ${slot.answer ?? '—'}`).join('، ')}
-                        </strong>
-                      </div>
-                    )}
-                    {question.type !== 'top5' && reveal.answer && (
-                      <div className="reveal-answer">
-                        <span>الإجابة الصحيحة</span>
-                        <strong>{Array.isArray(reveal.answer) ? reveal.answer.join('، ') : reveal.answer}</strong>
-                      </div>
-                    )}
-                    {reveal.publicAlternatives?.length > 0 && (
-                      <div className="reveal-alt">
-                        بدائل مقبولة: {reveal.publicAlternatives.join('، ')}
-                      </div>
-                    )}
-                    {reveal.clarification && (
-                      <div className="reveal-clarification">{reveal.clarification}</div>
-                    )}
-                    {reveal.closest?.length > 0 && !reveal.closestAwarded && (
-                      <div className="closest-panel">
-                        <div className="closest-head">
-                          <span className="badge closest-badge">أقرب إجابة</span>
-                          <span className="muted">
-                            {isHost
-                              ? 'ما أحد جاوب صح — تقدر تحسب النقاط لأقرب إجابة'
-                              : 'ما أحد جاوب صح — المضيف يقدر يحسب النقاط لأقرب إجابة'}
-                          </span>
-                        </div>
-                        {reveal.closest.map((guess, index) => (
-                          <div key={guess.playerId} className="closest-row">
-                            <span className="closest-rank">#{index + 1}</span>
-                            <div className="closest-info">
-                              <strong>{guess.name}</strong>
-                              <span className="closest-text">«{guess.text}»</span>
-                              <span className="closest-sim">قربها {guess.similarityPercent}%</span>
-                            </div>
-                            {isHost && (
-                              <button
-                                type="button"
-                                className="btn primary small closest-award-btn"
-                                disabled={Boolean(pendingAction)}
-                                onClick={() => runHostAction('game:awardClosest', { playerId: guess.playerId })}
-                              >
-                                {pendingAction === 'game:awardClosest'
-                                  ? 'جاري الحساب…'
-                                  : `احسب له ${guess.points} نقطة`}
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {reveal.closestAwarded && (
-                      <div className="closest-panel awarded">
-                        <span className="badge success">أقرب إجابة</span>
-                        <span>
-                          انحسبت {reveal.closestAwarded.points} نقطة لـ{' '}
-                          <strong>{reveal.closestAwarded.name}</strong>
-                          {' '}عن «{reveal.closestAwarded.text}»
-                        </span>
-                      </div>
-                    )}
-                    {reveal.winners?.length > 0 && (
-                      <div className="reveal-winners">
-                        {reveal.winners.map((winner) => (
-                          <span key={`${winner.playerId}-${winner.slotIndex ?? winner.rank}`} className="winner-pill">
-                            {winner.name}{winner.closest ? ' — أقرب إجابة' : ` — ${formatResponseTime(winner.responseMs)}`} (+{winner.points})
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
               </>
             ) : (
               <div className="question-loading">
@@ -451,7 +382,16 @@ export default function GameScreen({
               </span>
             </div>
 
-            <div className="chat-messages" role="log" aria-live="polite">
+            <div
+              className="chat-messages"
+              role="log"
+              aria-live="polite"
+              ref={chatMessagesRef}
+              onScroll={(event) => {
+                const el = event.currentTarget;
+                chatPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+              }}
+            >
               {messages.length === 0 && (
                 <div className="chat-empty">أول إجابة صحيحة تظهر هنا بالأخضر مع زمنها.</div>
               )}
@@ -484,7 +424,6 @@ export default function GameScreen({
                   </div>
                 );
               })}
-              <div ref={chatEndRef} />
             </div>
 
             <form className="chat-form" onSubmit={submit}>
@@ -516,6 +455,102 @@ export default function GameScreen({
           {categoryBoard}
         </aside>
       </div>
+
+      {reveal && question && revealKey !== dismissedRevealKey && (
+        <div className="reveal-panel" role="status" aria-live="polite">
+          <div className="reveal-head">
+            <button
+              type="button"
+              className="reveal-close"
+              aria-label="إغلاق النتيجة"
+              onClick={() => setDismissedRevealKey(revealKey)}
+            >
+              ×
+            </button>
+            <span className="badge success">انتهى السؤال</span>
+            {reveal.reason === 'timeout' && <span className="muted">انتهى الوقت</span>}
+            {reveal.reason === 'firstCorrect' && <span className="muted">أول إجابة صحيحة</span>}
+            {reveal.reason === 'allFound' && <span className="muted">اكتملت الخانات الخمس</span>}
+            {reveal.reason === 'skipped' && <span className="muted">تخطى المضيف السؤال</span>}
+            {reveal.reason === 'revealed' && <span className="muted">أظهر المضيف الإجابة</span>}
+          </div>
+          {question.type === 'top5' && reveal.reason !== 'skipped' && reveal.slots?.length > 0 && (
+            <div className="reveal-answer">
+              <span>الإجابات الخمس</span>
+              <strong>
+                {reveal.slots.map((slot) => `${slot.rank}. ${slot.answer ?? '—'}`).join('، ')}
+              </strong>
+            </div>
+          )}
+          {question.type !== 'top5' && reveal.answer && (
+            <div className="reveal-answer">
+              <span>الإجابة الصحيحة</span>
+              <strong>{Array.isArray(reveal.answer) ? reveal.answer.join('، ') : reveal.answer}</strong>
+            </div>
+          )}
+          {reveal.publicAlternatives?.length > 0 && (
+            <div className="reveal-alt">
+              بدائل مقبولة: {reveal.publicAlternatives.join('، ')}
+            </div>
+          )}
+          {reveal.clarification && (
+            <div className="reveal-clarification">{reveal.clarification}</div>
+          )}
+          {reveal.closest?.length > 0 && !reveal.closestAwarded && (
+            <div className="closest-panel">
+              <div className="closest-head">
+                <span className="badge closest-badge">أقرب إجابة</span>
+                <span className="muted">
+                  {isHost
+                    ? 'ما أحد جاوب صح — تقدر تحسب النقاط لأقرب إجابة'
+                    : 'ما أحد جاوب صح — المضيف يقدر يحسب النقاط لأقرب إجابة'}
+                </span>
+              </div>
+              {reveal.closest.map((guess, index) => (
+                <div key={guess.playerId} className="closest-row">
+                  <span className="closest-rank">#{index + 1}</span>
+                  <div className="closest-info">
+                    <strong>{guess.name}</strong>
+                    <span className="closest-text">«{guess.text}»</span>
+                    <span className="closest-sim">قربها {guess.similarityPercent}%</span>
+                  </div>
+                  {isHost && (
+                    <button
+                      type="button"
+                      className="btn primary small closest-award-btn"
+                      disabled={Boolean(pendingAction)}
+                      onClick={() => runHostAction('game:awardClosest', { playerId: guess.playerId })}
+                    >
+                      {pendingAction === 'game:awardClosest'
+                        ? 'جاري الحساب…'
+                        : `احسب له ${guess.points} نقطة`}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {reveal.closestAwarded && (
+            <div className="closest-panel awarded">
+              <span className="badge success">أقرب إجابة</span>
+              <span>
+                انحسبت {reveal.closestAwarded.points} نقطة لـ{' '}
+                <strong>{reveal.closestAwarded.name}</strong>
+                {' '}عن «{reveal.closestAwarded.text}»
+              </span>
+            </div>
+          )}
+          {reveal.winners?.length > 0 && (
+            <div className="reveal-winners">
+              {reveal.winners.map((winner) => (
+                <span key={`${winner.playerId}-${winner.slotIndex ?? winner.rank}`} className="winner-pill">
+                  {winner.name}{winner.closest ? ' — أقرب إجابة' : ` — ${formatResponseTime(winner.responseMs)}`} (+{winner.points})
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {confirmEnd && (
         <div
