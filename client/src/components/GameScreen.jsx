@@ -1,0 +1,372 @@
+import { useEffect, useRef, useState } from 'react';
+import Countdown from './Countdown.jsx';
+import Leaderboard from './Leaderboard.jsx';
+import { formatResponseTime } from '../utils.js';
+
+function questionTypeLabel(type) {
+  if (type === 'image') return 'صورة';
+  if (type === 'top5') return 'توب 5';
+  return 'نصي';
+}
+
+export default function GameScreen({
+  room,
+  playerId,
+  categories,
+  questionInfo,
+  reveal,
+  messages,
+  correctEvents,
+  top5Winners,
+  offsetMs,
+  onSelectQuestion,
+  onSendAnswer,
+  notice,
+}) {
+  const [text, setText] = useState('');
+  const [imageOpen, setImageOpen] = useState(false);
+  const chatEndRef = useRef(null);
+
+  const question = questionInfo?.question || room.question;
+  const phase = room.phase;
+  const isReveal = phase === 'reveal';
+  const canAnswer = phase === 'question' && Boolean(question) && !reveal;
+  const endsAt = questionInfo?.endsAt ?? room.timing?.endsAt ?? null;
+  const durationMs = questionInfo?.duration
+    ?? room.timing?.duration
+    ?? Number(room.settings?.questionDuration ?? room.settings?.duration ?? 20) * 1000;
+  const questionIndex = questionInfo?.index ?? room.questionIndex ?? 0;
+  const questionTotal = questionInfo?.total ?? room.questionTotal ?? 0;
+  const leaderboard = room.leaderboard || room.players || [];
+  const slotPoints = question?.slotPoints || [100, 200, 300, 400, 500];
+  const selectedCategories = room.settings?.categories || [];
+  const categoryByName = new Map((categories || []).map((category) => [category.name, category]));
+  const isHost = room.hostId === playerId;
+  const isBoardPhase = phase === 'board';
+  const boardSlots = Array.isArray(room.board) ? room.board : [];
+  const renderPointButton = (category, point, side) => {
+    const used = boardSlots.some((slot) => (
+      slot.category === category && slot.points === point && slot.side === side && slot.used
+    ));
+    const disabled = !isHost || used || phase !== 'board';
+    return (
+      <button
+        key={`${side}-${point}`}
+        type="button"
+        className={`category-point-btn ${used ? 'used' : ''}`}
+        onClick={() => {
+          if (!disabled) onSelectQuestion(category, point, side);
+        }}
+        disabled={disabled}
+        title={used ? 'تم استخدام هذا السؤال' : `اختر سؤال ${point}`}
+      >
+        {point}
+      </button>
+    );
+  };
+
+  useEffect(() => {
+    if (chatEndRef.current) {
+      chatEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [messages.length, correctEvents]);
+
+  useEffect(() => {
+    setImageOpen(false);
+    setText('');
+  }, [question?.id]);
+
+  useEffect(() => {
+    if (!imageOpen) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') setImageOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [imageOpen]);
+
+  const submit = (event) => {
+    event.preventDefault();
+    const value = text.trim();
+    if (!value || !canAnswer || !question?.id) return;
+    onSendAnswer(value, question.id);
+    setText('');
+  };
+
+  const top5Slots = Array.from({ length: question?.slotCount || 5 }, (_, index) => {
+    const liveWinner = top5Winners?.[index];
+    const revealSlot = reveal?.slots?.find((slot) => slot.slotIndex === index);
+    const wonBy = liveWinner || (revealSlot?.wonBy
+      ? { ...revealSlot.wonBy, points: revealSlot.points, rank: revealSlot.rank }
+      : null);
+    return {
+      index,
+      points: slotPoints[index] || (index + 1) * 100,
+      wonBy,
+      answer: revealSlot?.answer,
+    };
+  });
+
+  const categoryBoard = selectedCategories.length > 0 ? (
+    <section className="card category-board-card compact">
+      <div className="section-title-row">
+        <div>
+          <span className="eyebrow">{isBoardPhase ? 'اختر السؤال' : 'فئات الجولة'}</span>
+          <h3>
+            {isBoardPhase
+              ? (isHost ? 'اضغط 200 أو 400 أو 600' : 'بانتظار اختيار المضيف')
+              : 'الفئات المختارة'}
+          </h3>
+        </div>
+        <span className="chip">{selectedCategories.length} فئات</span>
+      </div>
+      <div className="category-board-grid">
+        {selectedCategories.map((name) => {
+          const meta = categoryByName.get(name);
+          const active = question?.category === name;
+          const points = [200, 400, 600];
+          return (
+            <div
+              key={name}
+              className={`category-board-item ${active ? 'active' : ''}`}
+            >
+              <div className="category-board-points">
+                {points.map((point) => renderPointButton(name, point, 'right'))}
+              </div>
+              <div className="category-board-visual">
+                {meta?.image ? (
+                  <img src={meta.image} alt={name} loading="lazy" referrerPolicy="no-referrer" />
+                ) : (
+                  <span className="category-board-fallback">{meta?.shortName || name.slice(0, 4)}</span>
+                )}
+                <strong className="category-board-name">{name}</strong>
+              </div>
+              <div className="category-board-points">
+                {points.map((point) => renderPointButton(name, point, 'left'))}
+              </div>
+              {active && <span className="category-now">السؤال الحالي</span>}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  ) : null;
+
+  return (
+    <main className="game-page">
+      {notice && <div className="alert fixed-alert">{notice}</div>}
+
+      <div className="game-layout">
+        <section className="game-main">
+          <div className="card question-card" key={question?.id || room.phase}>
+            {question ? (
+              <>
+                <div className="question-head">
+                  <span className="chip category-chip">{question.category}</span>
+                  <span className="chip">{questionTypeLabel(question.type)}</span>
+                  <span className="chip points-chip">{question.points} نقطة</span>
+                  <span className="question-progress">
+                    السؤال {questionIndex + 1} من {questionTotal}
+                  </span>
+                </div>
+
+                <h2 className="question-text">{question.question}</h2>
+
+                {question.type === 'image' && question.imageUrl && (
+                  <div className="question-image-wrap">
+                    <img className="question-image" src={question.imageUrl} alt="صورة السؤال" />
+                    <button
+                      type="button"
+                      className="btn ghost small"
+                      onClick={() => setImageOpen(true)}
+                    >
+                      تكبير الصورة
+                    </button>
+                  </div>
+                )}
+
+                {question.type === 'top5' && (
+                  <div className="top5-grid">
+                    {top5Slots.map((slot) => (
+                      <div
+                        key={slot.index}
+                        className={`top5-slot ${slot.wonBy ? 'won' : ''}`}
+                      >
+                        <span className="slot-rank">#{slot.index + 1}</span>
+                        <div className="slot-content">
+                          {slot.wonBy ? (
+                            <>
+                              <strong>{slot.wonBy.name}</strong>
+                              <span className="slot-time">
+                                {formatResponseTime(slot.wonBy.responseMs)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="slot-pending">بانتظار الإجابة</span>
+                          )}
+                          {isReveal && slot.answer && (
+                            <span className="slot-answer">{slot.answer}</span>
+                          )}
+                        </div>
+                        <span className="slot-points">+{slot.points}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="question-footer">
+                  <Countdown endsAt={endsAt} offsetMs={offsetMs} durationMs={durationMs} />
+                </div>
+
+                {reveal && (
+                  <div className="reveal-panel">
+                    <div className="reveal-head">
+                      <span className="badge success">انتهى السؤال</span>
+                      {reveal.reason === 'timeout' && <span className="muted">انتهى الوقت</span>}
+                      {reveal.reason === 'firstCorrect' && <span className="muted">أول إجابة صحيحة</span>}
+                      {reveal.reason === 'allFound' && <span className="muted">اكتملت الخانات الخمس</span>}
+                    </div>
+                    {question.type !== 'top5' && (
+                      <div className="reveal-answer">
+                        <span>الإجابة الصحيحة</span>
+                        <strong>{Array.isArray(reveal.answer) ? reveal.answer.join('، ') : reveal.answer}</strong>
+                      </div>
+                    )}
+                    {reveal.publicAlternatives?.length > 0 && (
+                      <div className="reveal-alt">
+                        بدائل مقبولة: {reveal.publicAlternatives.join('، ')}
+                      </div>
+                    )}
+                    {reveal.clarification && (
+                      <div className="reveal-clarification">{reveal.clarification}</div>
+                    )}
+                    {reveal.winners?.length > 0 && (
+                      <div className="reveal-winners">
+                        {reveal.winners.map((winner) => (
+                          <span key={`${winner.playerId}-${winner.slotIndex ?? winner.rank}`} className="winner-pill">
+                            {winner.name} — {formatResponseTime(winner.responseMs)} (+{winner.points})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="question-loading">
+                <span className="eyebrow">{isBoardPhase ? 'لوحة الأسئلة' : `الغرفة ${room.code}`}</span>
+                <h2>
+                  {isBoardPhase
+                    ? (isHost ? 'اختر فئة ونقاط 200 أو 400 أو 600' : 'بانتظار المضيف ليختار السؤال...')
+                    : 'استعد للسؤال التالي...'}
+                </h2>
+                <p className="muted">
+                  {isBoardPhase
+                    ? (isHost ? 'اضغط على أحد أرقام النقاط في بطاقات الفئات بالأعلى.' : 'سيبدأ السؤال فور اختيار المضيف.')
+                    : 'سيظهر السؤال للجميع في نفس اللحظة.'}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <section className="card chat-panel">
+            <div className="chat-head">
+              <div>
+                <span className="eyebrow">Speed-Chat</span>
+                <h3>الشات المباشر</h3>
+              </div>
+              <span className="chat-hint">
+                {canAnswer
+                  ? 'اكتب إجابتك بسرعة'
+                  : isReveal
+                    ? 'النتيجة تظهر الآن'
+                    : isBoardPhase
+                      ? (isHost ? 'اختر سؤالًا من اللوحة' : 'بانتظار المضيف')
+                      : 'انتظر السؤال'}
+              </span>
+            </div>
+
+            <div className="chat-messages" role="log" aria-live="polite">
+              {messages.length === 0 && (
+                <div className="chat-empty">أول إجابة صحيحة تظهر هنا بالأخضر مع زمنها.</div>
+              )}
+              {messages.map((message) => {
+                const correct = correctEvents?.[message.messageId]
+                  || (message.verdict === 'correct' ? { name: message.name } : null);
+                const isMine = message.playerId === playerId;
+                return (
+                  <div
+                    key={message.messageId}
+                    className={`chat-message ${correct ? 'correct' : ''} ${isMine ? 'mine' : ''}`}
+                  >
+                    <div className="chat-meta">
+                      <strong>{message.name}</strong>
+                      {correct && <span className="chat-badge">إجابة صحيحة</span>}
+                      {correct?.responseMs !== undefined && (
+                        <span className="chat-winner-time">
+                          {message.name} — {formatResponseTime(correct.responseMs)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="chat-text">{message.text}</div>
+                    {correct?.points !== undefined && (
+                      <div className="chat-points">
+                        +{correct.points} نقطة
+                        {correct.rank ? ` · المركز ${correct.rank}` : ''}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <div ref={chatEndRef} />
+            </div>
+
+            <form className="chat-form" onSubmit={submit}>
+              <input
+                className="chat-input"
+                type="text"
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                placeholder={canAnswer ? 'اكتب الإجابة هنا...' : 'انتظر السؤال التالي...'}
+                maxLength={200}
+                disabled={!canAnswer}
+                autoComplete="off"
+                aria-label="إجابة الشات"
+              />
+              <button className="btn primary" type="submit" disabled={!canAnswer || !text.trim()}>
+                إرسال
+              </button>
+            </form>
+          </section>
+        </section>
+
+        <aside className="game-sidebar">
+          <Leaderboard leaderboard={leaderboard} playerId={playerId} />
+          <div className="card room-mini-card">
+            <span className="eyebrow">الغرفة</span>
+            <strong dir="ltr">{room.code}</strong>
+            <span className="muted small-text">الجولة {room.round}</span>
+          </div>
+          {categoryBoard}
+        </aside>
+      </div>
+
+      {imageOpen && question?.imageUrl && (
+        <div
+          className="lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تكبير صورة السؤال"
+          onClick={() => setImageOpen(false)}
+        >
+          <div className="lightbox-inner" onClick={(event) => event.stopPropagation()}>
+            <img src={question.imageUrl} alt="صورة السؤال مكبرة" />
+            <button type="button" className="btn primary" onClick={() => setImageOpen(false)}>
+              إغلاق
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

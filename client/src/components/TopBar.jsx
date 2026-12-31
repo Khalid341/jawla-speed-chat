@@ -1,0 +1,45 @@
+export default function TopBar({
+  room,
+  theme,
+  onToggleTheme,
+  muted,
+  onToggleMute,
+  connected,
+  onLeave,
+}) {
+  return (
+    <header className="topbar">
+      <div className="brand">
+        <div className="brand-mark">جولة</div>
+        <div className="brand-text">
+          <strong>سباق الشات</strong>
+          <span>أسئلة سريعة بين الأصدقاء</span>
+        </div>
+      </div>
+
+      {room && (
+        <div className="room-pill">
+          <span>الغرفة</span>
+          <strong dir="ltr">{room.code}</strong>
+        </div>
+      )}
+
+      <div className="topbar-actions">
+        <span className={`connection-dot ${connected ? 'online' : 'offline'}`}>
+          {connected ? 'متصل' : 'انقطع الاتصال'}
+        </span>
+        <button type="button" className="icon-btn" onClick={onToggleTheme} aria-label="تبديل الوضع">
+          {theme === 'dark' ? 'فاتح' : 'داكن'}
+        </button>
+        <button type="button" className="icon-btn" onClick={onToggleMute} aria-label="تبديل الصوت">
+          {muted ? 'تشغيل الصوت' : 'كتم الصوت'}
+        </button>
+        {room && (
+          <button type="button" className="icon-btn danger" onClick={onLeave}>
+            مغادرة
+          </button>
+        )}
+      </div>
+    </header>
+  );
+}

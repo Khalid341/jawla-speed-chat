@@ -1,0 +1,592 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { socket, SERVER_URL } from './socket.js';
+import { createClientMessageId } from './utils.js';
+import TopBar from './components/TopBar.jsx';
+import HomeScreen from './components/HomeScreen.jsx';
+import LobbyScreen from './components/LobbyScreen.jsx';
+import GameScreen from './components/GameScreen.jsx';
+import ResultsScreen from './components/ResultsScreen.jsx';
+
+const SESSION_KEY = 'jawla_session';
+const FALLBACK_CATEGORIES = [
+  { id: 'lol', name: 'League of Legends', groupName: 'الألعاب', questionCount: 199 },
+  { id: 'val', name: 'Valorant', groupName: 'الألعاب', questionCount: 142 },
+  { id: 'ksa', name: 'السعودية', groupName: 'السعودية', questionCount: 121 },
+  { id: 'worldcaps', name: 'عواصم العالم', groupName: 'الخليج والعالم', questionCount: 119 },
+  { id: 'isl', name: 'إسلاميات', groupName: 'دين', questionCount: 186 },
+  { id: 'gen', name: 'معلومات عامة', groupName: 'ثقافة عامة', questionCount: 314 },
+  { id: 'food', name: 'أكل وطبخ', groupName: 'المجتمع والحياة', questionCount: 133 },
+  { id: 'foot', name: 'كرة القدم العالمية', groupName: 'رياضة وترفيه', questionCount: 104 },
+  { id: 't5film', name: 'توب 5 مسلسلات وأفلام', groupName: 'توب 5', questionCount: 44 },
+];
+
+function readSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readTheme() {
+  try {
+    const saved = localStorage.getItem('jawla_theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dark';
+}
+
+function readMuted() {
+  try {
+    return localStorage.getItem('jawla_muted') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export default function App() {
+  const urlRoom = useMemo(
+    () => (new URLSearchParams(window.location.search).get('room') || '').trim().toUpperCase(),
+    [],
+  );
+  const initialSession = useMemo(() => readSession(), []);
+  const [theme, setTheme] = useState(readTheme);
+  const [muted, setMuted] = useState(readMuted);
+  const [connected, setConnected] = useState(socket.connected);
+  const [room, setRoom] = useState(null);
+  const [playerId, setPlayerId] = useState(null);
+  const [session, setSession] = useState(null);
+  const [categories, setCategories] = useState(FALLBACK_CATEGORIES);
+  const [questionInfo, setQuestionInfo] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [correctEvents, setCorrectEvents] = useState({});
+  const [top5Winners, setTop5Winners] = useState({});
+  const [reveal, setReveal] = useState(null);
+  const [standings, setStandings] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [offsetMs, setOffsetMs] = useState(0);
+
+  const sessionRef = useRef(null);
+  const mutedRef = useRef(muted);
+  const noticeTimer = useRef(null);
+  const audioRef = useRef(null);
+  const offsetRef = useRef(0);
+
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+    try {
+      localStorage.setItem('jawla_muted', muted ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [muted]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem('jawla_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    offsetRef.current = offsetMs;
+  }, [offsetMs]);
+
+  useEffect(() => () => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+  }, []);
+
+  const showNotice = useCallback((message) => {
+    if (!message) return;
+    setNotice(message);
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(''), 2800);
+  }, []);
+
+  const saveSession = useCallback((next) => {
+    setSession(next);
+    sessionRef.current = next;
+    try {
+      if (next) localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      else localStorage.removeItem(SESSION_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const playTone = useCallback((frequency = 880, duration = 0.12) => {
+    if (mutedRef.current) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioRef.current) audioRef.current = new AudioCtx();
+      const ctx = audioRef.current;
+      if (ctx.state === 'suspended') ctx.resume();
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+      oscillator.type = 'sine';
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
+      oscillator.connect(gain);
+      gain.connect(ctx.destination);
+      oscillator.start();
+      oscillator.stop(ctx.currentTime + duration);
+    } catch {
+      // ignore audio errors
+    }
+  }, []);
+
+  const syncClock = useCallback(() => {
+    const clientSentAt = Date.now();
+    socket.emit('clock:sync', { clientSentAt }, (response) => {
+      if (!response?.ok) return;
+      const receivedAt = Date.now();
+      const offset = response.serverNow - Math.round((clientSentAt + receivedAt) / 2);
+      offsetRef.current = offset;
+      setOffsetMs(offset);
+    });
+  }, []);
+
+  const applyAuthAck = useCallback((response, name, resume = false) => {
+    if (!response?.ok) {
+      const message = response?.error?.message || 'تعذر إكمال العملية';
+      setError(message);
+      showNotice(message);
+      return false;
+    }
+    const state = response.roomState || response.room;
+    const nextSession = {
+      roomCode: response.roomCode,
+      playerId: response.playerId,
+      resumeToken: response.resumeToken,
+      name,
+    };
+    saveSession(nextSession);
+    setPlayerId(response.playerId);
+    setRoom(state);
+    setError('');
+    if (!resume) {
+      setQuestionInfo(null);
+      setMessages([]);
+      setCorrectEvents({});
+      setTop5Winners({});
+      setReveal(null);
+      setStandings(null);
+    } else if (state?.question) {
+      setQuestionInfo((previous) => ({
+        ...(previous || {}),
+        question: state.question,
+        index: state.questionIndex,
+        total: state.questionTotal,
+        startedAt: state.timing?.startedAt ?? previous?.startedAt ?? null,
+        endsAt: state.timing?.endsAt ?? previous?.endsAt ?? null,
+        duration: state.timing?.duration ?? previous?.duration ?? null,
+      }));
+    }
+    window.history.replaceState(null, '', `/?room=${response.roomCode}`);
+    return true;
+  }, [saveSession, showNotice]);
+
+  const resumeWithSession = useCallback((saved) => {
+    if (!saved?.roomCode || !saved?.resumeToken) return;
+    socket.emit(
+      'room:join',
+      { roomCode: saved.roomCode, resumeToken: saved.resumeToken },
+      (response) => {
+        if (response?.ok) {
+          applyAuthAck(response, saved.name, true);
+          return;
+        }
+        if (response?.error?.code === 'ROOM_NOT_FOUND') {
+          saveSession(null);
+          setRoom(null);
+          setPlayerId(null);
+          setError('الغرفة لم تعد موجودة');
+          window.history.replaceState(null, '', '/');
+        }
+      },
+    );
+  }, [applyAuthAck, saveSession]);
+
+  useEffect(() => {
+    const saved = initialSession;
+    if (!saved) return;
+    if (urlRoom && saved.roomCode === urlRoom) {
+      setSession(saved);
+      sessionRef.current = saved;
+      setPlayerId(saved.playerId);
+    }
+  }, [initialSession, urlRoom]);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${SERVER_URL}/api/category-library`)
+      .then((response) => response.json())
+      .then((data) => {
+        if (active && Array.isArray(data?.categories) && data.categories.length) {
+          setCategories(data.categories);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onConnect = () => {
+      setConnected(true);
+      syncClock();
+      if (sessionRef.current) resumeWithSession(sessionRef.current);
+    };
+    const onDisconnect = () => setConnected(false);
+    const onRoomState = (state) => {
+      setRoom(state);
+      if (state.phase === 'lobby') {
+        setQuestionInfo(null);
+        setReveal(null);
+        setStandings(null);
+        setTop5Winners({});
+        setMessages([]);
+        setCorrectEvents({});
+      } else if (state.phase === 'board') {
+        setQuestionInfo(null);
+        setReveal(null);
+        setTop5Winners({});
+      } else if (state.question && (state.phase === 'question' || state.phase === 'reveal')) {
+        setQuestionInfo((previous) => ({
+          question: state.question,
+          index: state.questionIndex,
+          total: state.questionTotal,
+          startedAt: state.timing?.startedAt ?? previous?.startedAt ?? null,
+          endsAt: state.timing?.endsAt ?? previous?.endsAt ?? null,
+          duration: state.timing?.duration ?? previous?.duration ?? null,
+        }));
+        if (state.top5?.found) {
+          const winners = {};
+          for (const slot of state.top5.found) {
+            winners[slot.slotIndex] = {
+              slotIndex: slot.slotIndex,
+              rank: slot.rank,
+              points: slot.points,
+              playerId: slot.playerId,
+              name: slot.name,
+              responseMs: slot.responseMs,
+            };
+          }
+          setTop5Winners(winners);
+        }
+      } else if (state.phase === 'finished') {
+        setStandings((previous) => previous || state.leaderboard || state.players);
+      }
+    };
+    const onGameStarted = () => {
+      setStandings(null);
+      setReveal(null);
+      setMessages([]);
+      setCorrectEvents({});
+      setTop5Winners({});
+      setQuestionInfo(null);
+    };
+    const onQuestionStarted = (payload) => {
+      setQuestionInfo({
+        question: payload.question,
+        index: payload.index,
+        total: payload.total,
+        startedAt: payload.startedAt,
+        endsAt: payload.endsAt,
+        duration: payload.duration,
+      });
+      setReveal(null);
+      setMessages([]);
+      setCorrectEvents({});
+      setTop5Winners({});
+      if (payload.serverNow) {
+        const offset = payload.serverNow - Date.now();
+        offsetRef.current = offset;
+        setOffsetMs(offset);
+      }
+    };
+    const onQuestionUpdated = (payload) => {
+      setQuestionInfo((previous) => (previous ? { ...previous, endsAt: payload.endsAt } : previous));
+      if (payload.serverNow) {
+        const offset = payload.serverNow - Date.now();
+        offsetRef.current = offset;
+        setOffsetMs(offset);
+      }
+    };
+    const onChatMessage = (message) => {
+      setMessages((previous) => (
+        previous.some((item) => item.messageId === message.messageId)
+          ? previous
+          : [...previous, message]
+      ));
+    };
+    const onAnswerCorrect = (payload) => {
+      setCorrectEvents((previous) => ({ ...previous, [payload.messageId]: payload }));
+      if (payload.slotIndex !== undefined) {
+        setTop5Winners((previous) => ({ ...previous, [payload.slotIndex]: payload }));
+      }
+      playTone(880, 0.14);
+    };
+    const onLeaderboardUpdated = (payload) => {
+      setRoom((previous) => (previous
+        ? { ...previous, leaderboard: payload.leaderboard, players: payload.leaderboard }
+        : previous));
+    };
+    const onQuestionEnded = (payload) => {
+      setReveal(payload);
+      if (Array.isArray(payload.slots)) {
+        const winners = {};
+        for (const slot of payload.slots) {
+          if (slot.wonBy) {
+            winners[slot.slotIndex] = {
+              ...slot.wonBy,
+              slotIndex: slot.slotIndex,
+              rank: slot.rank,
+              points: slot.points,
+            };
+          }
+        }
+        setTop5Winners((previous) => ({ ...previous, ...winners }));
+      }
+    };
+    const onGameFinished = (payload) => {
+      setStandings(payload.standings || payload.leaderboard);
+      setRoom((previous) => (previous
+        ? { ...previous, phase: 'finished', leaderboard: payload.leaderboard, players: payload.leaderboard }
+        : previous));
+    };
+    const onHostChanged = (payload) => {
+      setRoom((previous) => (previous ? { ...previous, hostId: payload.hostId } : previous));
+    };
+    const onRoomClosed = (payload) => {
+      showNotice(payload?.message || 'أُغلقت الغرفة');
+      saveSession(null);
+      setRoom(null);
+      setPlayerId(null);
+      setQuestionInfo(null);
+      setStandings(null);
+      setMessages([]);
+      window.history.replaceState(null, '', '/');
+    };
+    const onServerError = (payload) => showNotice(payload?.message || 'حدث خطأ في السيرفر');
+
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    socket.on('room:state', onRoomState);
+    socket.on('game:started', onGameStarted);
+    socket.on('question:started', onQuestionStarted);
+    socket.on('question:updated', onQuestionUpdated);
+    socket.on('chat:message', onChatMessage);
+    socket.on('answer:correct', onAnswerCorrect);
+    socket.on('leaderboard:updated', onLeaderboardUpdated);
+    socket.on('question:ended', onQuestionEnded);
+    socket.on('game:finished', onGameFinished);
+    socket.on('room:hostChanged', onHostChanged);
+    socket.on('room:closed', onRoomClosed);
+    socket.on('server:error', onServerError);
+
+    if (socket.connected) {
+      setConnected(true);
+      syncClock();
+      if (sessionRef.current) resumeWithSession(sessionRef.current);
+    }
+
+    return () => {
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+      socket.off('room:state', onRoomState);
+      socket.off('game:started', onGameStarted);
+      socket.off('question:started', onQuestionStarted);
+      socket.off('question:updated', onQuestionUpdated);
+      socket.off('chat:message', onChatMessage);
+      socket.off('answer:correct', onAnswerCorrect);
+      socket.off('leaderboard:updated', onLeaderboardUpdated);
+      socket.off('question:ended', onQuestionEnded);
+      socket.off('game:finished', onGameFinished);
+      socket.off('room:hostChanged', onHostChanged);
+      socket.off('room:closed', onRoomClosed);
+      socket.off('server:error', onServerError);
+    };
+  }, [playTone, resumeWithSession, saveSession, showNotice, syncClock]);
+
+  useEffect(() => {
+    const timer = setInterval(syncClock, 15000);
+    return () => clearInterval(timer);
+  }, [syncClock]);
+
+  const handleCreate = (name) => {
+    if (!socket.connected) {
+      setError('تعذر الاتصال بالسيرفر، حاول مرة أخرى');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    socket.emit('room:create', { displayName: name }, (response) => {
+      setBusy(false);
+      applyAuthAck(response, name, false);
+    });
+  };
+
+  const handleJoin = (code, name) => {
+    if (!socket.connected) {
+      setError('تعذر الاتصال بالسيرفر، حاول مرة أخرى');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    socket.emit('room:join', { roomCode: code, displayName: name }, (response) => {
+      setBusy(false);
+      applyAuthAck(response, name, false);
+    });
+  };
+
+  const handleUpdateSettings = (patch) => {
+    if (!room) return;
+    socket.emit('room:settings:update', patch, (response) => {
+      if (!response?.ok) {
+        showNotice(response?.error?.message || 'تعذر تحديث الإعدادات');
+      } else if (response.room) {
+        setRoom(response.room);
+      }
+    });
+  };
+
+  const handleStart = () => {
+    if (!room) return;
+    setBusy(true);
+    socket.emit('game:start', {}, (response) => {
+      setBusy(false);
+      if (!response?.ok) showNotice(response?.error?.message || 'تعذر بدء الجولة');
+    });
+  };
+
+  const handleRematch = () => {
+    if (!room) return;
+    setBusy(true);
+    socket.emit('game:rematch', {}, (response) => {
+      setBusy(false);
+      if (!response?.ok) showNotice(response?.error?.message || 'تعذر بدء جولة جديدة');
+    });
+  };
+
+  const handleSelectQuestion = (category, points, side) => {
+    if (!room) return;
+    socket.emit('game:select', { category, points, side }, (response) => {
+      if (!response?.ok) showNotice(response?.error?.message || 'تعذر اختيار السؤال');
+    });
+  };
+
+  const handleSendAnswer = (text, questionId) => {
+    const clientMessageId = createClientMessageId();
+    socket.emit('chat:send', { questionId, clientMessageId, text }, (response) => {
+      if (!response?.ok) {
+        showNotice(response?.error?.message || 'تعذر إرسال الإجابة');
+      }
+    });
+  };
+
+  const handleLeave = () => {
+    socket.emit('room:leave', {}, () => {});
+    saveSession(null);
+    setRoom(null);
+    setPlayerId(null);
+    setQuestionInfo(null);
+    setMessages([]);
+    setCorrectEvents({});
+    setTop5Winners({});
+    setReveal(null);
+    setStandings(null);
+    setError('');
+    window.history.replaceState(null, '', '/');
+  };
+
+  const isHost = Boolean(room && room.hostId === playerId);
+  const savedName = session?.name || initialSession?.name || '';
+
+  let screen = null;
+  if (!room) {
+    screen = (
+      <HomeScreen
+        initialCode={urlRoom}
+        savedName={savedName}
+        onCreate={handleCreate}
+        onJoin={handleJoin}
+        busy={busy}
+        error={error}
+        notice={notice}
+      />
+    );
+  } else if (room.phase === 'lobby') {
+    screen = (
+      <LobbyScreen
+        room={room}
+        playerId={playerId}
+        categories={categories}
+        isHost={isHost}
+        onUpdateSettings={handleUpdateSettings}
+        onStart={handleStart}
+        busy={busy}
+        notice={notice}
+      />
+    );
+  } else if (room.phase === 'finished') {
+    screen = (
+      <ResultsScreen
+        room={room}
+        standings={standings}
+        playerId={playerId}
+        isHost={isHost}
+        onRematch={handleRematch}
+        onLeave={handleLeave}
+        busy={busy}
+        notice={notice}
+      />
+    );
+  } else {
+    screen = (
+      <GameScreen
+        room={room}
+        playerId={playerId}
+        categories={categories}
+        questionInfo={questionInfo}
+        reveal={reveal}
+        messages={messages}
+        correctEvents={correctEvents}
+        top5Winners={top5Winners}
+        offsetMs={offsetMs}
+        onSelectQuestion={handleSelectQuestion}
+        onSendAnswer={handleSendAnswer}
+        notice={notice}
+      />
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <TopBar
+        room={room}
+        theme={theme}
+        onToggleTheme={() => setTheme((value) => (value === 'dark' ? 'light' : 'dark'))}
+        muted={muted}
+        onToggleMute={() => setMuted((value) => !value)}
+        connected={connected}
+        onLeave={handleLeave}
+      />
+      {screen}
+    </div>
+  );
+}
