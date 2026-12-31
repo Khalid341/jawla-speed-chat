@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { Server } from 'socket.io';
-import { checkAnswer, getTop5Slots } from './checkAnswer.js';
+import { answerSimilarity, checkAnswer, getTop5Slots } from './checkAnswer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const questions = JSON.parse(readFileSync(join(__dirname, 'questions.json'), 'utf8'));
@@ -31,6 +31,8 @@ const DEFAULT_SETTINGS = {
 };
 const PORT = Number(process.env.PORT) || 3001;
 const REVEAL_MS = 4000;
+// When nobody got it right, the host gets longer to award closest answer.
+const CLOSEST_REVEAL_MS = 15000;
 const TOP5_STALL_MS = 60000;
 const ROOM_TTL_MS = 30 * 60 * 1000;
 const MAX_NAME = 24;
@@ -42,12 +44,12 @@ app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
 // Bump on every server change so a stale deploy is visible at a glance:
 // if /health has no `version`, Render is still running old code.
-const SERVER_VERSION = '2026-12-31.2-host-controls-ui';
+const SERVER_VERSION = '2026-12-31.3-smart-closest-scroll';
 app.get('/health', (_request, response) => {
   response.json({
     ok: true,
     version: SERVER_VERSION,
-    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses'],
+    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award'],
   });
 });
 app.get('/api/categories', (_request, response) => {
@@ -238,6 +240,7 @@ function roomState(room) {
     questionTotal: room.board ? roundQuestionTotal(room) : room.questionList.length,
     board: room.board,
     timing: current ? { serverNow: Date.now(), startedAt: current.startedAt, endsAt: current.endsAt, duration: current.durationMs } : null,
+    reveal: room.phase === 'reveal' && current?.reveal ? current.reveal : null,
     top5,
   };
 }
@@ -315,6 +318,52 @@ function scheduleQuestionTimeout(room) {
   current.timer.unref?.();
 }
 
+// Best wrong guesses for "closest answer": one entry per player (their
+// most similar guess), ranked by similarity. Only meaningful when nobody
+// answered correctly; Top 5 is excluded (slots are awarded individually).
+function closestGuesses(current) {
+  if (!current || current.question.type === 'top5') return [];
+  if (current.correctRanks.length > 0) return [];
+  const bestByPlayer = new Map();
+  for (const guess of current.guesses || []) {
+    const previous = bestByPlayer.get(guess.playerId);
+    if (!previous || guess.similarity > previous.similarity) {
+      bestByPlayer.set(guess.playerId, guess);
+    }
+  }
+  return [...bestByPlayer.values()]
+    .filter((guess) => guess.similarity >= 0.3)
+    .sort((a, b) => b.similarity - a.similarity || a.ts - b.ts)
+    .slice(0, 3)
+    .map((guess) => ({
+      playerId: guess.playerId,
+      name: guess.name,
+      text: guess.text,
+      similarity: guess.similarity,
+      similarityPercent: Math.round(guess.similarity * 100),
+      points: Number(current.question.points) || 0,
+    }));
+}
+
+function scheduleRevealAdvance(room, current, delayMs) {
+  clearRevealTimer(room);
+  const token = current.token;
+  room.revealTimer = setTimeout(() => {
+    if (room.current !== current || current.token !== token || room.phase !== 'reveal') return;
+    room.revealTimer = null;
+    const hasUnusedSlot = Array.isArray(room.board) && room.board.some((slot) => !slot.used);
+    const reachedQuestionCount = room.answeredCount >= roundQuestionTotal(room);
+    if (hasUnusedSlot && !reachedQuestionCount) {
+      room.current = null;
+      room.phase = 'board';
+      emitRoom(room, 'room:state', roomState(room));
+    } else {
+      finishGame(room);
+    }
+  }, delayMs);
+  room.revealTimer.unref?.();
+}
+
 function endQuestion(room, reason) {
   const current = room.current;
   if (!current || current.ended) return;
@@ -348,26 +397,20 @@ function endQuestion(room, reason) {
       })
       : undefined,
     winners: [...current.correctRanks],
+    // Closest wrong guesses the host may award points to (empty when
+    // someone answered correctly, on skip, or for Top 5).
+    closest: hideAnswer ? [] : closestGuesses(current),
+    closestAwarded: current.closestAwarded || null,
     leaderboard: leaderboard(room),
   };
+  current.reveal = reveal;
   emitRoom(room, 'question:ended', reveal);
   emitRoom(room, 'room:state', roomState(room));
-  const token = current.token;
-  clearRevealTimer(room);
-  room.revealTimer = setTimeout(() => {
-    if (room.current !== current || current.token !== token || room.phase !== 'reveal') return;
-    room.revealTimer = null;
-    const hasUnusedSlot = Array.isArray(room.board) && room.board.some((slot) => !slot.used);
-    const reachedQuestionCount = room.answeredCount >= roundQuestionTotal(room);
-    if (hasUnusedSlot && !reachedQuestionCount) {
-      room.current = null;
-      room.phase = 'board';
-      emitRoom(room, 'room:state', roomState(room));
-    } else {
-      finishGame(room);
-    }
-  }, REVEAL_MS);
-  room.revealTimer.unref?.();
+  scheduleRevealAdvance(
+    room,
+    current,
+    reveal.closest.length > 0 ? CLOSEST_REVEAL_MS : REVEAL_MS,
+  );
 }
 
 function startQuestion(room, question) {
@@ -394,6 +437,9 @@ function startQuestion(room, question) {
     answers: new Map(),
     seenClientIds: new Map(),
     correctRanks: [],
+    guesses: [],
+    closestAwarded: null,
+    reveal: null,
     top5Found: new Set(),
     top5Winners: new Map(),
     ended: false,
@@ -706,6 +752,60 @@ io.on('connection', (socket) => {
     ackSafe(ack, ok({ revealed: true }));
   });
 
+  // Host awards the slot points to the closest wrong guess (reveal phase,
+  // nobody answered correctly, once per question, non-Top-5 only).
+  socket.on('game:awardClosest', (payload, ack) => {
+    const room = requireHost(socket, ack);
+    if (!room) return;
+    const current = room.current;
+    if (room.phase !== 'reveal' || !current) {
+      return ackSafe(ack, fail('INVALID_PHASE', 'حساب أقرب إجابة متاح بعد انتهاء السؤال'));
+    }
+    if (current.closestAwarded) {
+      return ackSafe(ack, fail('ALREADY_AWARDED', 'انحسبت النقاط لأقرب إجابة خلاص'));
+    }
+    const candidates = closestGuesses(current);
+    const target = candidates.find((guess) => guess.playerId === payload?.playerId)
+      || candidates[0];
+    if (!target) {
+      return ackSafe(ack, fail('NO_CLOSEST', 'ما فيه إجابة قريبة تنحسب لها النقاط'));
+    }
+    const player = room.players.get(target.playerId);
+    if (!player) return ackSafe(ack, fail('NOT_IN_ROOM', 'اللاعب غير موجود'));
+    const points = Number(current.question.points) || 0;
+    player.score += points;
+    player.wonSlots += 1;
+    current.closestAwarded = {
+      playerId: player.id,
+      name: player.name,
+      text: target.text,
+      similarityPercent: target.similarityPercent,
+      points,
+    };
+    current.correctRanks.push({
+      playerId: player.id,
+      name: player.name,
+      rank: 1,
+      points,
+      responseMs: null,
+      closest: true,
+    });
+    if (current.reveal) {
+      current.reveal.closestAwarded = current.closestAwarded;
+      current.reveal.winners = [...current.correctRanks];
+      current.reveal.leaderboard = leaderboard(room);
+    }
+    emitRoom(room, 'question:closestAwarded', {
+      ...current.closestAwarded,
+      leaderboard: leaderboard(room),
+    });
+    emitRoom(room, 'leaderboard:updated', { leaderboard: leaderboard(room) });
+    emitRoom(room, 'room:state', roomState(room));
+    // Decision made — move on sooner instead of waiting out the long reveal.
+    scheduleRevealAdvance(room, current, 2500);
+    ackSafe(ack, ok({ awarded: true, ...current.closestAwarded }));
+  });
+
   socket.on('game:end', (_payload, ack) => {
     const room = requireHost(socket, ack);
     if (!room) return;
@@ -808,6 +908,14 @@ io.on('connection', (socket) => {
     else socket.emit('chat:message', chatMessage);
 
     if (!isCorrect) {
+      // Remember wrong guesses (with similarity) for "closest answer".
+      current.guesses.push({
+        playerId: player.id,
+        name: player.name,
+        text,
+        similarity: answerSimilarity(text, question),
+        ts: now,
+      });
       return ackSafe(ack, ok({ received: true, messageId }));
     }
 

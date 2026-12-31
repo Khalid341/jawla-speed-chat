@@ -278,6 +278,7 @@ export default function App() {
           endsAt: state.timing?.endsAt ?? previous?.endsAt ?? null,
           duration: state.timing?.duration ?? previous?.duration ?? null,
         }));
+        if (state.phase === 'reveal' && state.reveal) setReveal(state.reveal);
         if (state.top5?.found) {
           const winners = {};
           for (const slot of state.top5.found) {
@@ -373,6 +374,26 @@ export default function App() {
         ? { ...previous, phase: 'finished', leaderboard: payload.leaderboard, players: payload.leaderboard }
         : previous));
     };
+    const onClosestAwarded = (payload) => {
+      setReveal((previous) => (previous ? {
+        ...previous,
+        closestAwarded: payload,
+        winners: [...(previous.winners || []), {
+          playerId: payload.playerId,
+          name: payload.name,
+          rank: 1,
+          points: payload.points,
+          responseMs: null,
+          closest: true,
+        }],
+      } : previous));
+      if (payload.leaderboard) {
+        setRoom((previous) => (previous
+          ? { ...previous, leaderboard: payload.leaderboard, players: payload.leaderboard }
+          : previous));
+      }
+      showNotice(`انحسبت ${payload.points} نقطة لـ ${payload.name} — أقرب إجابة`);
+    };
     const onHostChanged = (payload) => {
       setRoom((previous) => (previous ? { ...previous, hostId: payload.hostId } : previous));
     };
@@ -402,6 +423,7 @@ export default function App() {
     socket.on('question:ended', onQuestionEnded);
     socket.on('game:finished', onGameFinished);
     socket.on('room:hostChanged', onHostChanged);
+    socket.on('question:closestAwarded', onClosestAwarded);
     socket.on('room:closed', onRoomClosed);
     socket.on('server:error', onServerError);
 
@@ -428,6 +450,7 @@ export default function App() {
       socket.off('question:ended', onQuestionEnded);
       socket.off('game:finished', onGameFinished);
       socket.off('room:hostChanged', onHostChanged);
+      socket.off('question:closestAwarded', onClosestAwarded);
       socket.off('room:closed', onRoomClosed);
       socket.off('server:error', onServerError);
     };
@@ -503,7 +526,7 @@ export default function App() {
   // Host actions must never fail silently: if the server does not ack
   // within 4s (e.g. it is still running an old deploy without these
   // handlers), tell the host plainly instead of doing nothing.
-  const handleHostControl = (event) => new Promise((resolve) => {
+  const handleHostControl = (event, payload = {}) => new Promise((resolve) => {
     if (!room) {
       resolve(false);
       return;
@@ -513,7 +536,7 @@ export default function App() {
       resolve(false);
       return;
     }
-    socket.timeout(4000).emit(event, {}, (error, response) => {
+    socket.timeout(4000).emit(event, payload, (error, response) => {
       if (error) {
         showNotice('السيرفر ما رد على الإجراء — غالبًا نسخته المنشورة قديمة وتحتاج تحديث النشر في Render');
         resolve(false);

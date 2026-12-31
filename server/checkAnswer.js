@@ -13,7 +13,8 @@ export function normalizeArabic(input) {
     return char;
   });
   value = value.replace(DIACRITICS, '').replace(TATWEEL, '');
-  value = value.replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+  value = value.replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و').replace(/ئ/g, 'ي').replace(/ء/g, '');
   value = value.replace(NON_WORD, ' ').replace(/\s+/g, ' ').trim();
   return value;
 }
@@ -112,25 +113,166 @@ function coreTokens(normalized) {
   return result;
 }
 
+// Phonetic "sound key": maps Arabic letters to Latin sounds, merges
+// look-alike consonants (p/b, c/k/q/g, v/f) and drops vowels, so a
+// transliterated guess sounds like the original:
+//   "OpTic" -> btk   "اوبتيك" -> btk   "Gaming" -> kmnk   "قيمينق" -> kmnk
+const ARABIC_SOUNDS = {
+  ا: '', ب: 'b', ت: 't', ث: 's', ج: 'j', ح: 'h', خ: 'k', د: 'd', ذ: 'z',
+  ر: 'r', ز: 'z', س: 's', ش: 's', ص: 's', ض: 'd', ط: 't', ظ: 'z', ع: '',
+  غ: 'k', ف: 'f', ق: 'k', ك: 'k', ل: 'l', م: 'm', ن: 'n', ه: 'h', و: '', ي: '',
+};
+export function soundKey(token) {
+  let value = '';
+  for (const char of String(token || '')) value += ARABIC_SOUNDS[char] ?? char;
+  value = value
+    .replace(/ph/g, 'f').replace(/ck/g, 'k').replace(/ch/g, 's')
+    .replace(/sh/g, 's').replace(/th/g, 's')
+    .replace(/[cqg]/g, 'k').replace(/p/g, 'b').replace(/v/g, 'f')
+    .replace(/x/g, 'ks')
+    .replace(/[aeiouwy]/g, '')
+    .replace(/(.)\1+/g, '$1');
+  if (value.length > 3 && value.endsWith('h')) value = value.slice(0, -1);
+  return value;
+}
+
+const isNumericToken = (token) => /^[0-9]+$/.test(token);
+
+// Two tokens match if identical, close by edit distance, or sound alike
+// across Arabic/Latin transliteration. Numbers and short tokens: exact only.
+function tokenMatches(inputToken, targetToken, maxEdits) {
+  if (inputToken === targetToken) return 0;
+  if (isNumericToken(inputToken) || isNumericToken(targetToken)) return null;
+  if (Math.min(inputToken.length, targetToken.length) < 4) {
+    // Short tokens may still match by sound across scripts
+    // ("فيز" = FaZe, "ميسي" = Messi) — same-script short tokens stay exact.
+    const a = soundKey(inputToken);
+    const b = soundKey(targetToken);
+    const arabic = /[\u0600-\u06FF]/;
+    const crossScript = arabic.test(inputToken) !== arabic.test(targetToken);
+    return crossScript && a.length >= 2 && a === b ? 0 : null;
+  }
+  const allowed = allowedDistance(inputToken, targetToken, maxEdits);
+  const distance = levenshtein(inputToken, targetToken);
+  if (distance <= allowed) return distance;
+  const a = soundKey(inputToken);
+  const b = soundKey(targetToken);
+  const arabic = /[\u0600-\u06FF]/;
+  const crossScript = arabic.test(inputToken) !== arabic.test(targetToken);
+  if (a.length >= 3 && b.length >= 3) {
+    if (a === b) return 0;
+    if (Math.min(a.length, b.length) >= 5 && levenshtein(a, b) <= 1) return 1;
+  }
+  // Short sound keys still count across scripts ("ميسي" = Messi, ms = ms).
+  if (crossScript && a.length >= 2 && a === b) return 0;
+  // Meaningful partial: one token contains the other ("optic" in "optics",
+  // "رياض" in "الرياض" after ال-stripping is already handled by coreTokens).
+  const shorter = inputToken.length < targetToken.length ? inputToken : targetToken;
+  const longer = shorter === inputToken ? targetToken : inputToken;
+  if (shorter.length >= 4 && longer.includes(shorter)) return 1;
+  return null;
+}
+
 function smartMatch(input, target, maxEdits) {
   const inputTokens = coreTokens(input);
   const targetTokens = coreTokens(target);
-  if (!inputTokens.some((token) => token.length >= 4)) return null;
-  if (!targetTokens.some((token) => token.length >= 4)) return null;
+  if (!inputTokens.length || !targetTokens.length) return null;
   if (inputTokens.join(' ') === targetTokens.join(' ')) return { distance: 0 };
-  const firstCore = targetTokens.find((token) => token.length >= 4);
-  if (!firstCore) return null;
-  let best = null;
-  for (const token of inputTokens) {
-    if (token.length < 4) continue;
-    if (token === firstCore) return { distance: 0 };
-    const allowed = allowedDistance(token, firstCore, maxEdits);
-    const distance = levenshtein(token, firstCore);
-    if (distance <= allowed && (!best || distance < best.distance)) {
-      best = { distance };
+  // Whole-answer sound equality (covers transliteration of full names).
+  const inputSound = inputTokens.map(soundKey).join('');
+  const targetSound = targetTokens.map(soundKey).join('');
+  if (inputSound.length >= 3 && inputSound === targetSound
+    && !inputTokens.some(isNumericToken) && !targetTokens.some(isNumericToken)) {
+    return { distance: 0 };
+  }
+  // Token matching: a guess counts when it matches the majority of the
+  // answer's significant tokens, or the single significant token of a
+  // multi-word name ("optic" for "OpTic Gaming" — gaming is a stop word,
+  // so optic is the only core token; "اوبتيك" matches it by sound).
+  const significant = targetTokens.filter((token) => token.length >= 3);
+  if (!significant.length) return null;
+  let matched = 0;
+  let totalDistance = 0;
+  const matchedTokens = [];
+  for (const targetToken of significant) {
+    let bestForToken = null;
+    for (const inputToken of inputTokens) {
+      const distance = tokenMatches(inputToken, targetToken, maxEdits);
+      if (distance !== null && (bestForToken === null || distance < bestForToken)) {
+        bestForToken = distance;
+      }
+    }
+    if (bestForToken !== null) {
+      matched += 1;
+      totalDistance += bestForToken;
+      matchedTokens.push(targetToken);
     }
   }
-  return best;
+  if (matched === significant.length) return { distance: totalDistance };
+  if (significant.length >= 2 && matched > significant.length / 2) {
+    return { distance: totalDistance + 1 };
+  }
+  // A single distinctive name token counts on its own ("ronaldo" /
+  // "رونالدو" for "Cristiano Ronaldo", "ميسي" for "Lionel Messi").
+  if (inputTokens.length === 1 && matched === 1
+    && (matchedTokens[0].length >= 5
+      || matchedTokens[0] === significant[significant.length - 1])) {
+    return { distance: totalDistance + 1 };
+  }
+  return null;
+}
+
+// 0..1 similarity of a guess to the correct answer, for "closest answer".
+// Combines edit-distance ratio, token overlap and sound-key equality.
+export function answerSimilarity(input, question) {
+  if (typeof input !== 'string' || !question) return 0;
+  const normalized = normalizeArabic(input.trim());
+  if (!normalized) return 0;
+  let forms;
+  if (question.type === 'top5') {
+    forms = getTop5Slots(question).flatMap((slot) => formsOf(slot.acceptedAnswers));
+  } else {
+    forms = questionForms(question);
+  }
+  let best = 0;
+  for (const form of forms) {
+    const target = normalizeArabic(form.answer);
+    if (!target) continue;
+    if (normalized === target) return 1;
+    const maxLength = Math.max(normalized.length, target.length);
+    let score = maxLength ? 1 - levenshtein(normalized, target) / maxLength : 0;
+    const inputTokens = coreTokens(normalized);
+    const targetTokens = coreTokens(target);
+    if (targetTokens.length) {
+      let matched = 0;
+      for (const targetToken of targetTokens) {
+        if (inputTokens.some((token) => tokenMatches(token, targetToken, form.maxEdits) !== null)) {
+          matched += 1;
+        }
+      }
+      score = Math.max(score, matched / targetTokens.length);
+      // A guess close to one answer token is a strong "closest" candidate
+      // even if it is not close to the full answer ("ronaldinho").
+      for (const targetToken of targetTokens) {
+        for (const inputToken of inputTokens) {
+          if (Math.min(inputToken.length, targetToken.length) < 4) continue;
+          const ratio = 1 - levenshtein(inputToken, targetToken)
+            / Math.max(inputToken.length, targetToken.length);
+          score = Math.max(score, ratio * 0.85);
+        }
+      }
+    }
+    const inputSound = inputTokens.map(soundKey).join('');
+    const targetSound = targetTokens.map(soundKey).join('');
+    if (inputSound.length >= 3 && inputSound === targetSound) score = Math.max(score, 0.95);
+    else if (inputSound.length >= 3 && targetSound.length >= 3) {
+      const soundScore = 1 - levenshtein(inputSound, targetSound)
+        / Math.max(inputSound.length, targetSound.length);
+      score = Math.max(score, soundScore * 0.9);
+    }
+    if (score > best) best = score;
+  }
+  return Math.round(best * 1000) / 1000;
 }
 
 function bestMatchForForms(input, forms) {

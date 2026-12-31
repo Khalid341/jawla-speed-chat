@@ -29,6 +29,7 @@ export default function GameScreen({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
   const chatEndRef = useRef(null);
+  const questionCardRef = useRef(null);
 
   const question = questionInfo?.question || room.question;
   const phase = room.phase;
@@ -88,6 +89,18 @@ export default function GameScreen({
     setImageOpen(false);
     setText('');
   }, [question?.id]);
+
+  // When a tile (200/400/600) is picked, bring the question to the top of
+  // the viewport immediately — the player should never scroll to find it.
+  useEffect(() => {
+    if (phase !== 'question' || !question?.id) return;
+    const card = questionCardRef.current;
+    if (!card) return;
+    const frame = requestAnimationFrame(() => {
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [phase, question?.id]);
 
   useEffect(() => {
     if (!imageOpen && !confirmEnd) return undefined;
@@ -168,11 +181,11 @@ export default function GameScreen({
     </section>
   ) : null;
 
-  const runHostAction = async (event) => {
+  const runHostAction = async (event, payload) => {
     if (pendingAction) return;
     setPendingAction(event);
     try {
-      await onHostControl(event);
+      await onHostControl(event, payload);
     } finally {
       setPendingAction('');
     }
@@ -220,7 +233,7 @@ export default function GameScreen({
 
       <div className="game-layout">
         <section className="game-main">
-          <div className="card question-card" key={question?.id || room.phase}>
+          <div className="card question-card" ref={questionCardRef} key={question?.id || room.phase}>
             {question ? (
               <>
                 <div className="question-head">
@@ -324,11 +337,55 @@ export default function GameScreen({
                     {reveal.clarification && (
                       <div className="reveal-clarification">{reveal.clarification}</div>
                     )}
+                    {reveal.closest?.length > 0 && !reveal.closestAwarded && (
+                      <div className="closest-panel">
+                        <div className="closest-head">
+                          <span className="badge closest-badge">أقرب إجابة</span>
+                          <span className="muted">
+                            {isHost
+                              ? 'ما أحد جاوب صح — تقدر تحسب النقاط لأقرب إجابة'
+                              : 'ما أحد جاوب صح — المضيف يقدر يحسب النقاط لأقرب إجابة'}
+                          </span>
+                        </div>
+                        {reveal.closest.map((guess, index) => (
+                          <div key={guess.playerId} className="closest-row">
+                            <span className="closest-rank">#{index + 1}</span>
+                            <div className="closest-info">
+                              <strong>{guess.name}</strong>
+                              <span className="closest-text">«{guess.text}»</span>
+                              <span className="closest-sim">قربها {guess.similarityPercent}%</span>
+                            </div>
+                            {isHost && (
+                              <button
+                                type="button"
+                                className="btn primary small closest-award-btn"
+                                disabled={Boolean(pendingAction)}
+                                onClick={() => runHostAction('game:awardClosest', { playerId: guess.playerId })}
+                              >
+                                {pendingAction === 'game:awardClosest'
+                                  ? 'جاري الحساب…'
+                                  : `احسب له ${guess.points} نقطة`}
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {reveal.closestAwarded && (
+                      <div className="closest-panel awarded">
+                        <span className="badge success">أقرب إجابة</span>
+                        <span>
+                          انحسبت {reveal.closestAwarded.points} نقطة لـ{' '}
+                          <strong>{reveal.closestAwarded.name}</strong>
+                          {' '}عن «{reveal.closestAwarded.text}»
+                        </span>
+                      </div>
+                    )}
                     {reveal.winners?.length > 0 && (
                       <div className="reveal-winners">
                         {reveal.winners.map((winner) => (
                           <span key={`${winner.playerId}-${winner.slotIndex ?? winner.rank}`} className="winner-pill">
-                            {winner.name} — {formatResponseTime(winner.responseMs)} (+{winner.points})
+                            {winner.name}{winner.closest ? ' — أقرب إجابة' : ` — ${formatResponseTime(winner.responseMs)}`} (+{winner.points})
                           </span>
                         ))}
                       </div>
