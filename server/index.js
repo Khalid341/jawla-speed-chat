@@ -41,6 +41,11 @@ const TOP5_STALL_MS = 60000;
 const ROOM_TTL_MS = 30 * 60 * 1000;
 const MAX_NAME = 24;
 const MAX_ANSWER = 200;
+// Played-question history the host's browser sends when creating a room, so
+// questions don't repeat even after the old room is gone (rooms live only
+// in server memory and Render restarts wipe them). Capped to keep the
+// payload and the room's used-set bounded; oldest entries drop first.
+const MAX_HISTORY_IDS = 12000;
 
 const CLIENT_ORIGIN = process.env.CLIENT_URL || '*';
 const app = express();
@@ -48,12 +53,12 @@ app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
 // Bump on every server change so a stale deploy is visible at a glance:
 // if /health has no `version`, Render is still running old code.
-const SERVER_VERSION = '2026-12-31.4-full-board-default';
+const SERVER_VERSION = '2026-12-31.5-no-repeat-history';
 app.get('/health', (_request, response) => {
   response.json({
     ok: true,
     version: SERVER_VERSION,
-    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default'],
+    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default', 'played-history'],
   });
 });
 app.get('/api/categories', (_request, response) => {
@@ -137,7 +142,14 @@ function createPlayer(name, joinOrder) {
   };
 }
 
-function createRoom(code, hostPlayer) {
+// Keep only real question ids from a client-sent played history.
+function sanitizeHistoryIds(value) {
+  if (!Array.isArray(value)) return [];
+  const ids = [...new Set(value.map(String))].filter((id) => QUESTION_BY_ID.has(id));
+  return ids.slice(-MAX_HISTORY_IDS);
+}
+
+function createRoom(code, hostPlayer, playedQuestionIds = []) {
   return {
     code,
     hostId: hostPlayer.id,
@@ -149,7 +161,11 @@ function createRoom(code, hostPlayer) {
     board: null,
     answeredCount: 0,
     current: null,
-    usedQuestionIds: new Set(),
+    // Seeded with the host browser's played history: those questions are
+    // excluded in this room too, so losing the old room code (or a server
+    // restart) doesn't make questions repeat. A category+points pool that
+    // is fully exhausted resets itself in selectBoardQuestion.
+    usedQuestionIds: new Set(playedQuestionIds),
     revealTimer: null,
     timerToken: 0,
     createdAt: Date.now(),
@@ -473,8 +489,13 @@ function selectBoardQuestion(room, category, points, side) {
   if (!pool.length) pool = questions.filter((question) => question.category === category);
   let available = pool.filter((question) => !room.usedQuestionIds.has(question.id));
   if (!available.length) {
+    // Whole pool already played: reset just this category+points pool so
+    // the game can continue, and tell clients to drop these ids from
+    // their local played history (the question about to be served is
+    // re-added by question:started).
     for (const question of pool) room.usedQuestionIds.delete(question.id);
     available = pool;
+    emitRoom(room, 'questions:poolReset', { questionIds: pool.map((question) => question.id) });
   }
   if (!available.length) return fail('NO_QUESTIONS', 'لا توجد أسئلة متاحة لهذه الفئة');
   const question = available[randomInt(0, available.length)];
@@ -628,13 +649,15 @@ io.on('connection', (socket) => {
     detachSocket(socket);
     const code = generateRoomCode();
     const hostPlayer = createPlayer(name, 1);
-    const room = createRoom(code, hostPlayer);
+    const playedQuestionIds = sanitizeHistoryIds(payload?.playedQuestionIds);
+    const room = createRoom(code, hostPlayer, playedQuestionIds);
     rooms.set(code, room);
     bindSocket(socket, room, hostPlayer);
     const state = roomState(room);
     ackSafe(ack, ok({
       roomCode: code,
       inviteLink: `/?room=${code}`,
+      excludedQuestions: playedQuestionIds.length,
       playerId: hostPlayer.id,
       resumeToken: hostPlayer.resumeToken,
       room: state,
@@ -984,6 +1007,16 @@ io.on('connection', (socket) => {
       endQuestion(room, reason);
     }
     return ackSafe(ack, ok({ received: true, messageId }));
+  });
+
+  // Host merges their browser's played history into an existing room
+  // (e.g. room created before this feature, or host role migrated).
+  socket.on('room:history:sync', (payload, ack) => {
+    const room = requireHost(socket, ack);
+    if (!room) return;
+    const ids = sanitizeHistoryIds(payload?.playedQuestionIds);
+    for (const id of ids) room.usedQuestionIds.add(id);
+    ackSafe(ack, ok({ excludedQuestions: room.usedQuestionIds.size }));
   });
 
   socket.on('room:leave', (_payload, ack) => {

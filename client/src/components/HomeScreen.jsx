@@ -5,12 +5,29 @@ export default function HomeScreen({
   savedName,
   onCreate,
   onJoin,
+  lastRoom,
+  playedCount = 0,
+  onRejoinLast,
+  onResetHistory,
   busy,
   error,
   notice,
 }) {
   const [name, setName] = useState(savedName || '');
   const [code, setCode] = useState(initialCode || '');
+  const [copied, setCopied] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const copyLastCode = async () => {
+    if (!lastRoom?.code) return;
+    try {
+      await navigator.clipboard.writeText(lastRoom.code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCode(lastRoom.code);
+    }
+  };
 
   useEffect(() => {
     if (initialCode) setCode(initialCode);
@@ -48,6 +65,61 @@ export default function HomeScreen({
       <section className="home-forms">
         {error && <div className="alert error">{error}</div>}
         {notice && <div className="alert">{notice}</div>}
+
+        {(lastRoom?.code || playedCount > 0) && (
+          <section className="card form-card last-room-card">
+            {lastRoom?.code && (
+              <>
+                <div className="last-room-head">
+                  <div>
+                    <h2>آخر غرفة</h2>
+                    <p>إذا راح عليك الكود، هذا آخر كود لعبت فيه على هذا الجهاز.</p>
+                  </div>
+                  <span className="last-room-code" dir="ltr">{lastRoom.code}</span>
+                </div>
+                <div className="last-room-actions">
+                  <button
+                    className="btn primary"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onRejoinLast?.(name.trim())}
+                  >
+                    الرجوع لآخر غرفة
+                  </button>
+                  <button className="btn ghost" type="button" onClick={copyLastCode}>
+                    {copied ? 'اننسخ ✓' : 'نسخ الكود'}
+                  </button>
+                </div>
+              </>
+            )}
+            {playedCount > 0 && (
+              <div className="played-history">
+                <p>
+                  لعبت <strong>{playedCount}</strong> سؤال على هذا الجهاز — أي غرفة
+                  جديدة تنشئها تستبعدها عشان ما تتكرر، حتى لو راحت الغرفة القديمة.
+                </p>
+                {confirmReset ? (
+                  <div className="last-room-actions">
+                    <button
+                      className="btn ghost danger-text"
+                      type="button"
+                      onClick={() => { setConfirmReset(false); onResetHistory?.(); }}
+                    >
+                      نعم، صفّرها
+                    </button>
+                    <button className="btn ghost" type="button" onClick={() => setConfirmReset(false)}>
+                      إلغاء
+                    </button>
+                  </div>
+                ) : (
+                  <button className="btn ghost small" type="button" onClick={() => setConfirmReset(true)}>
+                    تصفير الأسئلة المستخدمة
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
 
         <form className="card form-card" onSubmit={createRoom}>
           <div className="form-card-head">

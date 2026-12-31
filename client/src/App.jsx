@@ -8,6 +8,42 @@ import GameScreen from './components/GameScreen.jsx';
 import ResultsScreen from './components/ResultsScreen.jsx';
 
 const SESSION_KEY = 'jawla_session';
+const HISTORY_KEY = 'jawla_played_questions';
+const LAST_ROOM_KEY = 'jawla_last_room';
+// Cap the local played history so localStorage stays small; the server
+// applies the same cap. Oldest questions drop out first.
+const MAX_HISTORY_IDS = 12000;
+
+// Questions this browser has already seen. Sent to the server when
+// creating a room so they are excluded there too — losing the room code
+// (or the server restarting) no longer makes questions repeat.
+function readHistory() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHistory(ids) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(ids.slice(-MAX_HISTORY_IDS)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readLastRoom() {
+  try {
+    const raw = localStorage.getItem(LAST_ROOM_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed?.code ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 const FALLBACK_CATEGORIES = [
   { id: 'lol', name: 'League of Legends', groupName: 'الألعاب', questionCount: 199 },
   { id: 'val', name: 'Valorant', groupName: 'الألعاب', questionCount: 142 },
@@ -72,6 +108,8 @@ export default function App() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [offsetMs, setOffsetMs] = useState(0);
+  const [playedCount, setPlayedCount] = useState(() => readHistory().length);
+  const [lastRoom, setLastRoom] = useState(readLastRoom);
 
   const sessionRef = useRef(null);
   const mutedRef = useRef(muted);
@@ -127,6 +165,29 @@ export default function App() {
     }
   }, []);
 
+  const rememberQuestion = useCallback((questionId) => {
+    if (!questionId) return;
+    const history = readHistory();
+    if (history.includes(questionId)) return;
+    history.push(questionId);
+    writeHistory(history);
+    setPlayedCount(Math.min(history.length, MAX_HISTORY_IDS));
+  }, []);
+
+  const forgetQuestions = useCallback((questionIds) => {
+    if (!Array.isArray(questionIds) || !questionIds.length) return;
+    const drop = new Set(questionIds);
+    const history = readHistory().filter((id) => !drop.has(id));
+    writeHistory(history);
+    setPlayedCount(history.length);
+  }, []);
+
+  const resetHistory = useCallback(() => {
+    writeHistory([]);
+    setPlayedCount(0);
+    showNotice('تصفّرت الأسئلة المستخدمة — الغرف الجديدة ممكن تعيد أسئلة لعبتها قبل');
+  }, [showNotice]);
+
   const playTone = useCallback((frequency = 880, duration = 0.12) => {
     if (mutedRef.current) return;
     try {
@@ -176,6 +237,18 @@ export default function App() {
       name,
     };
     saveSession(nextSession);
+    const last = { code: response.roomCode, name, ts: Date.now() };
+    setLastRoom(last);
+    try {
+      localStorage.setItem(LAST_ROOM_KEY, JSON.stringify(last));
+    } catch {
+      // ignore storage errors
+    }
+    // If we are the host of an existing room, merge this browser's played
+    // history into it so repeats stay excluded after a resume/migration.
+    if (resume && state?.hostId === response.playerId) {
+      socket.emit('room:history:sync', { playedQuestionIds: readHistory() }, () => {});
+    }
     setPlayerId(response.playerId);
     setRoom(state);
     setError('');
@@ -215,7 +288,7 @@ export default function App() {
           saveSession(null);
           setRoom(null);
           setPlayerId(null);
-          setError('الغرفة لم تعد موجودة');
+          setError('الغرفة السابقة انتهت — أنشئ غرفة جديدة، والأسئلة اللي لعبتها ما بتتكرر');
           window.history.replaceState(null, '', '/');
         }
       },
@@ -225,7 +298,9 @@ export default function App() {
   useEffect(() => {
     const saved = initialSession;
     if (!saved) return;
-    if (urlRoom && saved.roomCode === urlRoom) {
+    // Resume the saved room even if the ?room= code was lost from the URL;
+    // only skip when opening an invite to a different room.
+    if (!urlRoom || saved.roomCode === urlRoom) {
       setSession(saved);
       sessionRef.current = saved;
       setPlayerId(saved.playerId);
@@ -270,6 +345,7 @@ export default function App() {
         setReveal(null);
         setTop5Winners({});
       } else if (state.question && (state.phase === 'question' || state.phase === 'reveal')) {
+        rememberQuestion(state.question.id);
         setQuestionInfo((previous) => ({
           question: state.question,
           index: state.questionIndex,
@@ -306,6 +382,7 @@ export default function App() {
       setQuestionInfo(null);
     };
     const onQuestionStarted = (payload) => {
+      rememberQuestion(payload.question?.id);
       setQuestionInfo({
         question: payload.question,
         index: payload.index,
@@ -408,6 +485,9 @@ export default function App() {
       window.history.replaceState(null, '', '/');
     };
     const onServerError = (payload) => showNotice(payload?.message || 'حدث خطأ في السيرفر');
+    // A category pool was fully played and reset on the server: drop those
+    // ids locally so future rooms exclude only what was replayed since.
+    const onPoolReset = (payload) => forgetQuestions(payload?.questionIds);
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
@@ -426,6 +506,7 @@ export default function App() {
     socket.on('question:closestAwarded', onClosestAwarded);
     socket.on('room:closed', onRoomClosed);
     socket.on('server:error', onServerError);
+    socket.on('questions:poolReset', onPoolReset);
 
     if (socket.connected) {
       setConnection('online');
@@ -453,8 +534,9 @@ export default function App() {
       socket.off('question:closestAwarded', onClosestAwarded);
       socket.off('room:closed', onRoomClosed);
       socket.off('server:error', onServerError);
+      socket.off('questions:poolReset', onPoolReset);
     };
-  }, [playTone, resumeWithSession, saveSession, showNotice, syncClock]);
+  }, [forgetQuestions, playTone, rememberQuestion, resumeWithSession, saveSession, showNotice, syncClock]);
 
   useEffect(() => {
     const timer = setInterval(syncClock, 15000);
@@ -468,7 +550,7 @@ export default function App() {
     }
     setBusy(true);
     setError('');
-    socket.emit('room:create', { displayName: name }, (response) => {
+    socket.emit('room:create', { displayName: name, playedQuestionIds: readHistory() }, (response) => {
       setBusy(false);
       applyAuthAck(response, name, false);
     });
@@ -485,6 +567,32 @@ export default function App() {
       setBusy(false);
       applyAuthAck(response, name, false);
     });
+  };
+
+  const handleRejoinLast = (name) => {
+    if (!lastRoom?.code) return;
+    const saved = sessionRef.current || readSession();
+    if (saved?.roomCode === lastRoom.code && saved?.resumeToken) {
+      if (!socket.connected) {
+        setError('تعذر الاتصال بالسيرفر، حاول مرة أخرى');
+        return;
+      }
+      setBusy(true);
+      socket.emit(
+        'room:join',
+        { roomCode: saved.roomCode, resumeToken: saved.resumeToken },
+        (response) => {
+          setBusy(false);
+          if (!applyAuthAck(response, saved.name, true)
+            && response?.error?.code === 'ROOM_NOT_FOUND') {
+            saveSession(null);
+            setError('الغرفة السابقة انتهت — أنشئ غرفة جديدة، والأسئلة اللي لعبتها ما بتتكرر');
+          }
+        },
+      );
+      return;
+    }
+    handleJoin(lastRoom.code, name || lastRoom.name || savedName);
   };
 
   const handleUpdateSettings = (patch) => {
@@ -586,6 +694,10 @@ export default function App() {
         savedName={savedName}
         onCreate={handleCreate}
         onJoin={handleJoin}
+        lastRoom={lastRoom}
+        playedCount={playedCount}
+        onRejoinLast={handleRejoinLast}
+        onResetHistory={resetHistory}
         busy={busy}
         error={error}
         notice={notice}

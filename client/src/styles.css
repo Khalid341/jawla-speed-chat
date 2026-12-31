@@ -3164,3 +3164,51 @@ input:focus-visible {
     max-height: 38vh;
   }
 }
+
+/* Last room + played-question history (home) */
+.last-room-card h2 {
+  font-size: 19px;
+  margin-bottom: 2px;
+}
+.last-room-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.last-room-head p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.last-room-code {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  font-weight: 900;
+  letter-spacing: 1px;
+}
+.last-room-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.last-room-actions .btn {
+  min-height: 44px;
+}
+.played-history {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.played-history p {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.danger-text {
+  color: var(--danger);
+}
