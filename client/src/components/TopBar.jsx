@@ -7,13 +7,16 @@ export default memo(function TopBar({
   muted,
   onToggleMute,
   connection,
+  waking,
   onLeave,
 }) {
   const connectionLabel = connection === 'online'
     ? 'متصل'
-    : connection === 'connecting'
-      ? 'جاري الاتصال…'
-      : 'انقطع الاتصال';
+    : waking
+      ? 'السيرفر يصحى… انتظر شوي'
+      : connection === 'connecting'
+        ? 'جاري الاتصال…'
+        : 'انقطع الاتصال — جاري إعادة الاتصال';
   return (
     <header className="topbar">
       <div className="brand">

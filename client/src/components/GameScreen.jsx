@@ -190,6 +190,8 @@ const CategoryBoard = memo(function CategoryBoard({
                   <img
                     src={meta.image}
                     alt={name}
+                    width="96"
+                    height="96"
                     loading="lazy"
                     decoding="async"
                     referrerPolicy="no-referrer"
@@ -227,7 +229,7 @@ export default function GameScreen({
   notice,
 }) {
   const [imageOpen, setImageOpen] = useState(false);
-  const [imageState, setImageState] = useState('loading');
+  const [imageState, setImageState] = useState({ id: null, state: 'loading' });
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
   const [dismissedRevealKey, setDismissedRevealKey] = useState('');
@@ -258,15 +260,15 @@ export default function GameScreen({
     || Array(5).fill(Math.round((Number(question?.points) || 0) / 5));
   const selectedCategories = room.settings?.categories || [];
   const isHost = room.hostId === playerId;
-  const revealKey = reveal
-    ? `${question?.id || ''}:${reveal.reason || ''}:${reveal.closestAwarded ? 'awarded' : ''}`
-    : '';
+  // Stable per question: awarding closest must not resurrect a sheet the
+  // player already dismissed (the notice + leaderboard still confirm it).
+  const revealKey = reveal ? `${question?.id || ''}:${reveal.reason || ''}` : '';
   const isBoardPhase = phase === 'board';
   const boardSlots = Array.isArray(room.board) ? room.board : [];
   useEffect(() => {
     setImageOpen(false);
-    setImageState('loading');
   }, [question?.id]);
+  const currentImageState = imageState.id === question?.id ? imageState.state : 'loading';
 
   // When a tile (200/400/600) is picked, bring the question to the top of
   // the viewport immediately — the player should never scroll to find it.
@@ -410,12 +412,12 @@ export default function GameScreen({
 
                 {question.type === 'image' && question.imageUrl && (
                   <div className="question-image-wrap">
-                    {imageState === 'loading' && (
+                    {currentImageState === 'loading' && (
                       <div className="question-image-placeholder" role="status">
                         جاري تحميل الصورة…
                       </div>
                     )}
-                    {imageState === 'error' ? (
+                    {currentImageState === 'error' ? (
                       <div className="question-image-placeholder" role="status">
                         الصورة ما تحملت — جاوب من نص السؤال، أو تخطّاه من تحكم المضيف
                       </div>
@@ -426,12 +428,12 @@ export default function GameScreen({
                         alt="صورة السؤال"
                         decoding="async"
                         referrerPolicy="no-referrer"
-                        style={imageState === 'loading' ? { display: 'none' } : undefined}
-                        onLoad={() => setImageState('loaded')}
-                        onError={() => setImageState('error')}
+                        style={currentImageState === 'loading' ? { display: 'none' } : undefined}
+                        onLoad={() => setImageState({ id: question.id, state: 'loaded' })}
+                        onError={() => setImageState({ id: question.id, state: 'error' })}
                       />
                     )}
-                    {imageState === 'loaded' && (
+                    {currentImageState === 'loaded' && (
                       <button
                         type="button"
                         className="btn ghost small question-image-zoom"

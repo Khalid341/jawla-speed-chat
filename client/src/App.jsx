@@ -94,6 +94,14 @@ export default function App() {
   // 'connecting' until the first connect/disconnect, so a first-time
   // visitor sees "جاري الاتصال" instead of "انقطع الاتصال".
   const [connection, setConnection] = useState(socket.connected ? 'online' : 'connecting');
+  // Render's free tier sleeps after idle; first connect can take ~50s.
+  // After a few seconds say so plainly instead of looking broken.
+  const [waking, setWaking] = useState(false);
+  useEffect(() => {
+    if (connection === 'online') { setWaking(false); return undefined; }
+    const timer = setTimeout(() => setWaking(true), 4000);
+    return () => clearTimeout(timer);
+  }, [connection]);
   const [room, setRoom] = useState(null);
   const [playerId, setPlayerId] = useState(null);
   const [session, setSession] = useState(null);
@@ -127,6 +135,7 @@ export default function App() {
   const noticeTimer = useRef(null);
   const audioRef = useRef(null);
   const offsetRef = useRef(0);
+  const prevPhaseRef = useRef(null);
 
   useEffect(() => {
     sessionRef.current = session;
@@ -268,7 +277,7 @@ export default function App() {
     // If we are the host of an existing room, merge this browser's played
     // history into it so repeats stay excluded after a resume/migration.
     if (resume && state?.hostId === response.playerId) {
-      socket.emit('room:history:sync', { playedQuestionIds: readHistory() }, () => {});
+      socket.emit('room:history:sync', { playedQuestionIds: getHistory().ids }, () => {});
     }
     setPlayerId(response.playerId);
     setRoom(state);
@@ -293,7 +302,7 @@ export default function App() {
     }
     window.history.replaceState(null, '', `/?room=${response.roomCode}`);
     return true;
-  }, [saveSession, showNotice]);
+  }, [getHistory, saveSession, showNotice]);
 
   const resumeWithSession = useCallback((saved) => {
     if (!saved?.roomCode || !saved?.resumeToken) return;
@@ -328,25 +337,28 @@ export default function App() {
     }
   }, [initialSession, urlRoom]);
 
-  useEffect(() => {
-    let active = true;
+  const categoriesLoadedRef = useRef(false);
+  const fetchCategories = useCallback(() => {
+    if (categoriesLoadedRef.current) return;
     fetch(`${SERVER_URL}/api/category-library`)
       .then((response) => response.json())
       .then((data) => {
-        if (active && Array.isArray(data?.categories) && data.categories.length) {
+        if (Array.isArray(data?.categories) && data.categories.length) {
+          categoriesLoadedRef.current = true;
           setCategories(data.categories);
         }
       })
       .catch(() => {});
-    return () => {
-      active = false;
-    };
   }, []);
+  useEffect(() => { fetchCategories(); }, [fetchCategories]);
 
   useEffect(() => {
     const onConnect = () => {
       setConnection('online');
       syncClock();
+      // If the first category fetch raced a sleeping server, retry now —
+      // otherwise the lobby stays on the 9 fallback categories forever.
+      fetchCategories();
       if (sessionRef.current) resumeWithSession(sessionRef.current);
     };
     const onDisconnect = () => setConnection('offline');
@@ -354,6 +366,12 @@ export default function App() {
     const onReconnectAttempt = () => setConnection('connecting');
     const onRoomState = (state) => {
       setRoom(state);
+      // Clearing chat/reveal on EVERY lobby/board broadcast created fresh
+      // arrays each time and re-rendered the whole screen (slider drags in
+      // the lobby broadcast constantly). Only clear on phase transitions.
+      const phaseChanged = prevPhaseRef.current !== state.phase;
+      prevPhaseRef.current = state.phase;
+      if (!phaseChanged && (state.phase === 'lobby' || state.phase === 'board')) return;
       if (state.phase === 'lobby') {
         setQuestionInfo(null);
         setReveal(null);
@@ -575,7 +593,7 @@ export default function App() {
       socket.off('server:error', onServerError);
       socket.off('questions:poolReset', onPoolReset);
     };
-  }, [forgetQuestions, playTone, rememberQuestion, resumeWithSession, saveSession, showNotice, syncClock]);
+  }, [fetchCategories, forgetQuestions, playTone, rememberQuestion, resumeWithSession, saveSession, showNotice, syncClock]);
 
   useEffect(() => {
     const timer = setInterval(syncClock, 30000);
@@ -584,12 +602,12 @@ export default function App() {
 
   const handleCreate = (name) => {
     if (!socket.connected) {
-      setError('تعذر الاتصال بالسيرفر، حاول مرة أخرى');
+      setError(waking ? 'السيرفر يصحى من النوم — انتظر ثواني وحاول مرة ثانية' : 'جاري الاتصال بالسيرفر، انتظر لحظة وحاول مرة ثانية');
       return;
     }
     setBusy(true);
     setError('');
-    socket.emit('room:create', { displayName: name, playedQuestionIds: readHistory() }, (response) => {
+    socket.emit('room:create', { displayName: name, playedQuestionIds: getHistory().ids }, (response) => {
       setBusy(false);
       applyAuthAck(response, name, false);
     });
@@ -597,7 +615,7 @@ export default function App() {
 
   const handleJoin = (code, name) => {
     if (!socket.connected) {
-      setError('تعذر الاتصال بالسيرفر، حاول مرة أخرى');
+      setError(waking ? 'السيرفر يصحى من النوم — انتظر ثواني وحاول مرة ثانية' : 'جاري الاتصال بالسيرفر، انتظر لحظة وحاول مرة ثانية');
       return;
     }
     setBusy(true);
@@ -634,8 +652,8 @@ export default function App() {
     handleJoin(lastRoom.code, name || lastRoom.name || savedName);
   };
 
-  const handleUpdateSettings = (patch) => {
-    if (!room) return;
+  const handleUpdateSettings = useCallback((patch) => {
+    if (!sessionRef.current) return;
     socket.emit('room:settings:update', patch, (response) => {
       if (!response?.ok) {
         showNotice(response?.error?.message || 'تعذر تحديث الإعدادات');
@@ -643,7 +661,7 @@ export default function App() {
         setRoom(response.room);
       }
     });
-  };
+  }, [showNotice]);
 
   const handleStart = () => {
     if (!room) return;
@@ -803,6 +821,7 @@ export default function App() {
         muted={muted}
         onToggleMute={toggleMute}
         connection={connection}
+        waking={waking}
         onLeave={handleLeave}
       />
       {screen}

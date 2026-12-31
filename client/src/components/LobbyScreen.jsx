@@ -1,6 +1,67 @@
-import { useDeferredValue, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { copyText, inviteLinkFor } from '../utils.js';
 import CategoryIcon from './CategoryIcon.jsx';
+
+// Memoized: toggling one category (or a player joining) must not re-render
+// all ~190 category buttons and their images — that was the lobby lag.
+const CategoryButton = memo(function CategoryButton({ category, active, disabled, onToggle }) {
+  const name = category.name;
+  const unavailable = category.questionCount === 0;
+  return (
+    <button
+      type="button"
+      className={`category-btn ${active ? 'active' : ''}`}
+      onClick={() => onToggle(name)}
+      disabled={disabled}
+      aria-pressed={active}
+      title={unavailable ? 'لا توجد أسئلة متاحة لهذه الفئة' : undefined}
+    >
+      <span className="category-thumb">
+        {category.image ? (
+          <img src={category.image} alt="" width="42" height="42" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+        ) : (
+          <CategoryIcon name={category.icon} size={18} />
+        )}
+      </span>
+      <span className="category-btn-text">
+        <strong>{name}</strong>
+        <small>{unavailable ? 'غير متاح' : `${category.questionCount || 0} سؤال`}</small>
+      </span>
+      <span className="category-mark">{unavailable ? '—' : active ? '✓' : '+'}</span>
+    </button>
+  );
+});
+
+// Local slider state + debounced emit: dragging used to fire a settings
+// update (and a full room broadcast + lobby re-render) on every tick.
+function QuestionCountSlider({ value, disabled, onCommit }) {
+  const [local, setLocal] = useState(value);
+  const timerRef = useRef(null);
+  useEffect(() => { setLocal(value); }, [value]);
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+  const change = (next) => {
+    setLocal(next);
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => onCommit(next), 350);
+  };
+  return (
+    <>
+      <span className="setting-label">عدد الأسئلة: <strong>{local}</strong>{local >= 36 ? ' (كل خانات الفئات)' : ''}</span>
+      <input
+        type="range"
+        min="6"
+        max="36"
+        step="1"
+        value={local}
+        aria-label="عدد الأسئلة"
+        onChange={(event) => change(Number(event.target.value))}
+        onPointerUp={() => { clearTimeout(timerRef.current); onCommit(local); }}
+        disabled={disabled}
+      />
+      <div className="range-labels"><span>6</span><span>36 (الكل)</span></div>
+    </>
+  );
+}
 
 export default function LobbyScreen({
   room,
@@ -24,31 +85,27 @@ export default function LobbyScreen({
     )),
     [categories],
   );
-  const allCategories = useMemo(() => {
-    const merged = [...normalizedCategories];
-    for (const category of selected) {
-      if (!merged.some((item) => item.name === category)) {
-        merged.push({ name: category, groupName: 'فئات أخرى', questionCount: null });
-      }
-    }
-    return merged;
-  }, [normalizedCategories, selected]);
+  // Grouping depends only on the library, NOT on the selection — otherwise
+  // every toggle rebuilt all groups and re-rendered the whole grid.
   const groupedCategories = useMemo(() => {
     const groups = new Map();
-    for (const category of allCategories) {
+    const known = new Set();
+    for (const category of normalizedCategories) {
+      known.add(category.name);
       const groupName = category.groupName || 'فئات أخرى';
       if (!groups.has(groupName)) groups.set(groupName, []);
       groups.get(groupName).push(category);
     }
-    return [...groups.entries()];
-  }, [allCategories]);
+    return { groups: [...groups.entries()], known };
+  }, [normalizedCategories]);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
   const [activeGroup, setActiveGroup] = useState('all');
   const [categorySearch, setCategorySearch] = useState('');
   // Defer filtering ~190 categories so typing in search stays responsive.
   const deferredSearch = useDeferredValue(categorySearch);
   const visibleGroups = useMemo(() => {
     const term = deferredSearch.trim().toLowerCase();
-    return groupedCategories
+    return groupedCategories.groups
       .filter(([groupName]) => activeGroup === 'all' || activeGroup === groupName)
       .map(([groupName, list]) => [
         groupName,
@@ -65,15 +122,20 @@ export default function LobbyScreen({
     }
   };
 
-  const toggleCategory = (category) => {
-    if (!isHost) return;
-    if (selected.includes(category)) {
-      onUpdateSettings({ categories: selected.filter((item) => item !== category) });
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const isHostRef = useRef(isHost);
+  isHostRef.current = isHost;
+  const toggleCategory = useCallback((category) => {
+    if (!isHostRef.current) return;
+    const current = selectedRef.current;
+    if (current.includes(category)) {
+      onUpdateSettings({ categories: current.filter((item) => item !== category) });
       return;
     }
-    if (selected.length >= 6) return;
-    onUpdateSettings({ categories: [...selected, category] });
-  };
+    if (current.length >= 6) return;
+    onUpdateSettings({ categories: [...current, category] });
+  }, [onUpdateSettings]);
 
   const updateAntiSpam = (patch) => {
     if (!isHost) return;
@@ -183,6 +245,7 @@ export default function LobbyScreen({
                 value={categorySearch}
                 onChange={(event) => setCategorySearch(event.target.value)}
                 placeholder="ابحث عن فئة..."
+                aria-label="ابحث عن فئة"
               />
               <div className="group-tabs">
                 <button
@@ -192,7 +255,7 @@ export default function LobbyScreen({
                 >
                   الكل
                 </button>
-                {groupedCategories.map(([groupName, list]) => (
+                {groupedCategories.groups.map(([groupName, list]) => (
                   <button
                     key={groupName}
                     type="button"
@@ -219,33 +282,15 @@ export default function LobbyScreen({
                 <h3 className="category-group-title">{groupName}</h3>
                 <div className="category-grid">
                   {list.map((category) => {
-                    const name = category.name;
-                    const active = selected.includes(name);
-                    const unavailable = category.questionCount === 0;
-                    const disabled = !isHost || unavailable || (!active && selected.length >= 6);
+                    const active = selectedSet.has(category.name);
                     return (
-                      <button
-                        key={`${category.id || name}-${name}`}
-                        type="button"
-                        className={`category-btn ${active ? 'active' : ''}`}
-                        onClick={() => toggleCategory(name)}
-                        disabled={disabled}
-                        aria-pressed={active}
-                        title={unavailable ? 'لا توجد أسئلة متاحة لهذه الفئة' : undefined}
-                      >
-                        <span className="category-thumb">
-                          {category.image ? (
-                            <img src={category.image} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
-                          ) : (
-                            <CategoryIcon name={category.icon} size={18} />
-                          )}
-                        </span>
-                        <span className="category-btn-text">
-                          <strong>{name}</strong>
-                          <small>{unavailable ? 'غير متاح' : `${category.questionCount || 0} سؤال`}</small>
-                        </span>
-                        <span className="category-mark">{unavailable ? '—' : active ? '✓' : '+'}</span>
-                      </button>
+                      <CategoryButton
+                        key={`${category.id || category.name}-${category.name}`}
+                        category={category}
+                        active={active}
+                        disabled={!isHost || category.questionCount === 0 || (!active && selected.length >= 6)}
+                        onToggle={toggleCategory}
+                      />
                     );
                   })}
                 </div>
@@ -302,17 +347,11 @@ export default function LobbyScreen({
               </div>
 
               <div className="setting-block">
-                <span className="setting-label">عدد الأسئلة: <strong>{settings.questionCount || 36}</strong>{(settings.questionCount || 36) >= 36 ? ' (كل خانات الفئات)' : ''}</span>
-                <input
-                  type="range"
-                  min="6"
-                  max="36"
-                  step="1"
+                <QuestionCountSlider
                   value={settings.questionCount || 36}
-                  onChange={(event) => isHost && onUpdateSettings({ questionCount: Number(event.target.value) })}
                   disabled={!isHost}
+                  onCommit={(count) => isHost && onUpdateSettings({ questionCount: count })}
                 />
-                <div className="range-labels"><span>6</span><span>36 (الكل)</span></div>
               </div>
 
               <div className="setting-block">

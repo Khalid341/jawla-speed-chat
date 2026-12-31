@@ -46,6 +46,11 @@ const MAX_ANSWER = 200;
 // in server memory and Render restarts wipe them). Capped to keep the
 // payload and the room's used-set bounded; oldest entries drop first.
 const MAX_HISTORY_IDS = 12000;
+const MAX_PLAYERS = 30;
+const MAX_ROOMS = 500;
+// Wrong guesses kept for "closest answer" — bounded so a spam flood with
+// anti-spam off cannot grow server memory without limit.
+const MAX_STORED_GUESSES = 1000;
 
 const CLIENT_ORIGIN = process.env.CLIENT_URL || '*';
 const app = express();
@@ -53,12 +58,12 @@ app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
 // Bump on every server change so a stale deploy is visible at a glance:
 // if /health has no `version`, Render is still running old code.
-const SERVER_VERSION = '2026-12-31.6-picture-images';
+const SERVER_VERSION = '2027-01-01.7-audit-fixes';
 app.get('/health', (_request, response) => {
   response.json({
     ok: true,
     version: SERVER_VERSION,
-    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default', 'played-history', 'picture-images'],
+    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default', 'played-history', 'picture-images', 'audit-fixes'],
   });
 });
 app.get('/api/categories', (_request, response) => {
@@ -304,7 +309,7 @@ function migrateHost(room) {
   emitRoom(room, 'room:hostChanged', { hostId: room.hostId });
 }
 
-function detachSocket(socket) {
+function detachSocket(socket, { explicit = false } = {}) {
   const oldCode = socket.data?.roomCode;
   const oldId = socket.data?.playerId;
   if (!oldCode) return;
@@ -314,9 +319,14 @@ function detachSocket(socket) {
     if (player && player.socketId === socket.id) {
       player.connected = false;
       player.socketId = null;
+      // Leaving the lobby on purpose removes the player entirely, so the
+      // name is free again and no ghost sits in the player list. Mid-game
+      // the record (and score) stays for a possible resume.
+      if (explicit && oldRoom.phase === 'lobby') oldRoom.players.delete(player.id);
       if (oldRoom.hostId === player.id) migrateHost(oldRoom);
       oldRoom.lastActivity = Date.now();
       emitRoom(oldRoom, 'room:state', roomState(oldRoom));
+      maybeEndIfAllAnswered(oldRoom);
     }
   }
   socket.leave(oldCode);
@@ -399,6 +409,20 @@ function scheduleRevealAdvance(room, current, delayMs) {
     }
   }, delayMs);
   room.revealTimer.unref?.();
+}
+
+// In top3 scoring the question ends early once every CONNECTED player has
+// answered correctly. Disconnected/left players must not hold the round
+// hostage until the timer expires (checked on answer and on disconnect).
+function maybeEndIfAllAnswered(room) {
+  const current = room.current;
+  if (!current || current.ended || room.phase !== 'question') return;
+  if (current.question.type === 'top5') return;
+  if ((room.settings.scoring || 'top3') === 'first') return;
+  const connected = [...room.players.values()].filter((player) => player.connected).length;
+  if (connected > 0 && current.correctRanks.length >= connected) {
+    endQuestion(room, 'allAnswered');
+  }
 }
 
 function endQuestion(room, reason) {
@@ -513,7 +537,11 @@ function selectBoardQuestion(room, category, points, side) {
     emitRoom(room, 'questions:poolReset', { questionIds: pool.map((question) => question.id) });
   }
   if (!available.length) return fail('NO_QUESTIONS', 'لا توجد أسئلة متاحة لهذه الفئة');
-  const question = available[randomInt(0, available.length)];
+  const picked = available[randomInt(0, available.length)];
+  // A category missing this points tier (e.g. لوحة المباراة only has 600s)
+  // falls back to its whole pool — serve it at the SLOT's points so a 200
+  // tile never pays 600.
+  const question = picked.points === points ? picked : { ...picked, points };
   slot.used = true;
   room.answeredCount += 1;
   startQuestion(room, question);
@@ -658,7 +686,18 @@ function applySettings(room, payload) {
 }
 
 io.on('connection', (socket) => {
+  // Brute-forcing 3-digit room codes / spamming room creation: cap
+  // create+join attempts per connection.
+  const authAttempts = [];
+  const authRateLimited = () => {
+    const now = Date.now();
+    while (authAttempts.length && now - authAttempts[0] > 60000) authAttempts.shift();
+    authAttempts.push(now);
+    return authAttempts.length > 20;
+  };
   socket.on('room:create', (payload, ack) => {
+    if (authRateLimited()) return ackSafe(ack, fail('RATE_LIMITED', 'محاولات كثيرة — انتظر دقيقة وحاول مرة ثانية'));
+    if (rooms.size >= MAX_ROOMS) return ackSafe(ack, fail('SERVER_BUSY', 'السيرفر مشغول الحين، حاول بعد شوي'));
     const name = cleanName(payload?.displayName ?? payload?.name);
     if (!name) return ackSafe(ack, fail('INVALID_NAME', 'أدخل اسمًا صحيحًا'));
     detachSocket(socket);
@@ -682,6 +721,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('room:join', (payload, ack) => {
+    if (authRateLimited()) return ackSafe(ack, fail('RATE_LIMITED', 'محاولات كثيرة — انتظر دقيقة وحاول مرة ثانية'));
     const code = normalizeCode(payload?.roomCode ?? payload?.code);
     const room = rooms.get(code);
     if (!room) return ackSafe(ack, fail('ROOM_NOT_FOUND', 'الغرفة غير موجودة'));
@@ -706,7 +746,10 @@ io.on('connection', (socket) => {
         return;
       }
     }
-    if (room.phase !== 'lobby') return ackSafe(ack, fail('ROOM_IN_GAME', 'الغرفة قيد اللعب'));
+    // Late joiners are welcome mid-round (score starts at 0, they play
+    // from the current question on) — friends arriving late used to be
+    // locked out until the round ended.
+    if (room.players.size >= MAX_PLAYERS) return ackSafe(ack, fail('ROOM_FULL', 'الغرفة ممتلئة'));
     const name = cleanName(payload?.displayName ?? payload?.name);
     if (!name) return ackSafe(ack, fail('INVALID_NAME', 'أدخل اسمًا صحيحًا'));
     const key = nameKey(name);
@@ -809,8 +852,9 @@ io.on('connection', (socket) => {
       return ackSafe(ack, fail('ALREADY_AWARDED', 'انحسبت النقاط لأقرب إجابة خلاص'));
     }
     const candidates = closestGuesses(current);
-    const target = candidates.find((guess) => guess.playerId === payload?.playerId)
-      || candidates[0];
+    const target = payload?.playerId
+      ? candidates.find((guess) => guess.playerId === payload.playerId)
+      : candidates[0];
     if (!target) {
       return ackSafe(ack, fail('NO_CLOSEST', 'ما فيه إجابة قريبة تنحسب لها النقاط'));
     }
@@ -887,6 +931,18 @@ io.on('connection', (socket) => {
     if (payload?.questionId && payload.questionId !== current.question.id) {
       return ackSafe(ack, fail('STALE_QUESTION', 'سؤال قديم'));
     }
+    // The timer callback can lag under load; an answer after the deadline
+    // must not count even if the reveal has not fired yet.
+    if (performance.now() > current.deadlineMono) {
+      endQuestion(room, 'timeout');
+      return ackSafe(ack, fail('QUESTION_CLOSED', 'انتهى وقت السؤال'));
+    }
+    // One correct answer per player per question (non-Top-5): without this
+    // a fast player could re-send the answer and farm ranks 1+2+3 alone.
+    if (current.question.type !== 'top5'
+      && current.correctRanks.some((entry) => entry.playerId === player.id)) {
+      return ackSafe(ack, fail('ALREADY_CORRECT', 'جاوبت صح خلاص — انتظر بقية اللاعبين'));
+    }
     const clientMessageId = typeof payload?.clientMessageId === 'string' ? payload.clientMessageId : null;
     if (clientMessageId) {
       const key = `${player.id}:${clientMessageId}`;
@@ -901,6 +957,11 @@ io.on('connection', (socket) => {
     if (!stats) {
       stats = { count: 0, lastAt: 0 };
       current.answers.set(player.id, stats);
+    }
+    // Hard floor even with anti-spam off, so one client cannot flood the
+    // server with similarity checks.
+    if (stats.lastAt && now - stats.lastAt < 120) {
+      return ackSafe(ack, fail('RATE_LIMITED', 'انتظر قليلاً قبل المحاولة التالية'));
     }
     if (antiSpam?.enabled) {
       if (antiSpam.mode === 'cooldown') {
@@ -953,7 +1014,7 @@ io.on('connection', (socket) => {
 
     if (!isCorrect) {
       // Remember wrong guesses (with similarity) for "closest answer".
-      current.guesses.push({
+      if (current.guesses.length < MAX_STORED_GUESSES) current.guesses.push({
         playerId: player.id,
         name: player.name,
         text,
@@ -1015,11 +1076,10 @@ io.on('connection', (socket) => {
       points,
     });
     emitRoom(room, 'leaderboard:updated', { leaderboard: leaderboard(room) });
-    const activePlayers = [...room.players.values()].filter((candidate) => !candidate.spectator).length;
-    const shouldEnd = scoring === 'first' || rank >= 3 || current.correctRanks.length >= activePlayers;
-    if (shouldEnd) {
-      const reason = scoring === 'first' ? 'firstCorrect' : rank >= 3 ? 'topThreeFilled' : 'allAnswered';
-      endQuestion(room, reason);
+    if (scoring === 'first' || rank >= 3) {
+      endQuestion(room, scoring === 'first' ? 'firstCorrect' : 'topThreeFilled');
+    } else {
+      maybeEndIfAllAnswered(room);
     }
     return ackSafe(ack, ok({ received: true, messageId }));
   });
@@ -1035,7 +1095,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('room:leave', (_payload, ack) => {
-    detachSocket(socket);
+    detachSocket(socket, { explicit: true });
     ackSafe(ack, ok());
   });
 
@@ -1052,6 +1112,7 @@ io.on('connection', (socket) => {
       if (room.hostId === player.id) migrateHost(room);
       room.lastActivity = Date.now();
       emitRoom(room, 'room:state', roomState(room));
+      maybeEndIfAllAnswered(room);
     }
   });
 });
