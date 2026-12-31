@@ -26,6 +26,7 @@ export default function GameScreen({
 }) {
   const [text, setText] = useState('');
   const [imageOpen, setImageOpen] = useState(false);
+  const [imageState, setImageState] = useState('loading');
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
   const chatEndRef = useRef(null);
@@ -87,6 +88,7 @@ export default function GameScreen({
 
   useEffect(() => {
     setImageOpen(false);
+    setImageState('loading');
     setText('');
   }, [question?.id]);
 
@@ -259,14 +261,35 @@ export default function GameScreen({
 
                 {question.type === 'image' && question.imageUrl && (
                   <div className="question-image-wrap">
-                    <img className="question-image" src={question.imageUrl} alt="صورة السؤال" />
-                    <button
-                      type="button"
-                      className="btn ghost small"
-                      onClick={() => setImageOpen(true)}
-                    >
-                      تكبير الصورة
-                    </button>
+                    {imageState === 'loading' && (
+                      <div className="question-image-placeholder" role="status">
+                        جاري تحميل الصورة…
+                      </div>
+                    )}
+                    {imageState === 'error' ? (
+                      <div className="question-image-placeholder" role="status">
+                        الصورة ما تحملت — جاوب من نص السؤال، أو تخطّاه من تحكم المضيف
+                      </div>
+                    ) : (
+                      <img
+                        className="question-image"
+                        src={question.imageUrl}
+                        alt="صورة السؤال"
+                        referrerPolicy="no-referrer"
+                        style={imageState === 'loading' ? { display: 'none' } : undefined}
+                        onLoad={() => setImageState('loaded')}
+                        onError={() => setImageState('error')}
+                      />
+                    )}
+                    {imageState === 'loaded' && (
+                      <button
+                        type="button"
+                        className="btn ghost small"
+                        onClick={() => setImageOpen(true)}
+                      >
+                        تكبير الصورة
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -539,7 +562,7 @@ export default function GameScreen({
           onClick={() => setImageOpen(false)}
         >
           <div className="lightbox-inner" onClick={(event) => event.stopPropagation()}>
-            <img src={question.imageUrl} alt="صورة السؤال مكبرة" />
+            <img src={question.imageUrl} alt="صورة السؤال مكبرة" referrerPolicy="no-referrer" />
             <button type="button" className="btn primary" onClick={() => setImageOpen(false)}>
               إغلاق
             </button>

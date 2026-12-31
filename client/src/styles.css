@@ -905,6 +905,21 @@ input[type="range"] {
   object-fit: contain;
 }
 
+.question-image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(100%, 420px);
+  min-height: 160px;
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px dashed var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-weight: 700;
+  text-align: center;
+}
+
 .top5-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));

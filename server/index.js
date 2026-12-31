@@ -53,12 +53,12 @@ app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
 // Bump on every server change so a stale deploy is visible at a glance:
 // if /health has no `version`, Render is still running old code.
-const SERVER_VERSION = '2026-12-31.5-no-repeat-history';
+const SERVER_VERSION = '2026-12-31.6-picture-images';
 app.get('/health', (_request, response) => {
   response.json({
     ok: true,
     version: SERVER_VERSION,
-    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default', 'played-history'],
+    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default', 'played-history', 'picture-images'],
   });
 });
 app.get('/api/categories', (_request, response) => {
@@ -201,15 +201,30 @@ function top5SlotPoints(question) {
   return Math.round((Number(question.points) || 0) / 5);
 }
 
+// Picture questions: 626 imageUrls in the data are relative ("img/…") and
+// only exist on jawlagame.com — sent as-is they resolve against the Vercel
+// client, which returns the SPA's HTML instead of an image, so the picture
+// never shows. Absolutize them. The 139 "حروف" images
+// (jawlagame.com/huroof/*.webp) are gone from the source (404) and their
+// question text stands alone, so serve those as plain text questions.
+function normalizeImageUrl(question) {
+  const url = typeof question.imageUrl === 'string' ? question.imageUrl.trim() : '';
+  if (!url) return null;
+  if (url.includes('jawlagame.com/huroof/')) return null;
+  if (url.startsWith('img/')) return `https://jawlagame.com/${url}`;
+  return url;
+}
+
 function sanitizeQuestion(question) {
+  const imageUrl = question.type === 'image' ? normalizeImageUrl(question) : null;
   const result = {
     id: question.id,
     category: question.category,
-    type: question.type,
+    type: question.type === 'image' && !imageUrl ? 'text' : question.type,
     points: question.points,
     question: question.question,
   };
-  if (question.type === 'image') result.imageUrl = question.imageUrl ?? null;
+  if (imageUrl) result.imageUrl = imageUrl;
   if (question.type === 'top5') {
     result.slotCount = 5;
     result.slotPoints = Array(5).fill(top5SlotPoints(question));
