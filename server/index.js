@@ -58,12 +58,12 @@ app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json());
 // Bump on every server change so a stale deploy is visible at a glance:
 // if /health has no `version`, Render is still running old code.
-const SERVER_VERSION = '2027-01-01.8-audit-fixes-2';
+const SERVER_VERSION = '2027-01-01.9-strict-smart-answers';
 app.get('/health', (_request, response) => {
   response.json({
     ok: true,
     version: SERVER_VERSION,
-    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default', 'played-history', 'picture-images', 'audit-fixes'],
+    features: ['host-controls', 'question-count', 'top5-split', 'private-wrong-guesses', 'smart-answer-matching', 'closest-answer-award', 'full-board-default', 'played-history', 'picture-images', 'audit-fixes', 'strict-smart-answers'],
   });
 });
 app.get('/api/categories', (_request, response) => {
