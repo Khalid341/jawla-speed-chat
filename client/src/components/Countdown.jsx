@@ -5,7 +5,7 @@ export default function Countdown({ endsAt, offsetMs, durationMs }) {
 
   useEffect(() => {
     setNow(Date.now() + offsetMs);
-    const timer = setInterval(() => setNow(Date.now() + offsetMs), 100);
+    const timer = setInterval(() => setNow(Date.now() + offsetMs), 250);
     return () => clearInterval(timer);
   }, [offsetMs, endsAt]);
 
@@ -34,7 +34,10 @@ export default function Countdown({ endsAt, offsetMs, durationMs }) {
         </div>
       </div>
       <div className="countdown-track">
-        <div className="countdown-fill" style={{ width: `${percent}%` }} />
+        <div
+          className="countdown-fill"
+          style={{ transform: `scaleX(${percent / 100})` }}
+        />
       </div>
     </div>
   );

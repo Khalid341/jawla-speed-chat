@@ -1,4 +1,8 @@
-export default function Leaderboard({ leaderboard, playerId, title = 'المتصدرون' }) {
+import { memo } from 'react';
+
+// Memoized: guesses and typing must not re-render the standings. The
+// leaderboard array only changes identity on score/presence updates.
+export default memo(function Leaderboard({ leaderboard, playerId, title = 'المتصدرون' }) {
   const entries = Array.isArray(leaderboard) ? leaderboard : [];
 
   return (
@@ -38,4 +42,4 @@ export default function Leaderboard({ leaderboard, playerId, title = 'المتص
       )}
     </section>
   );
-}
+});

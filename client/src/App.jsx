@@ -112,6 +112,17 @@ export default function App() {
   const [lastRoom, setLastRoom] = useState(readLastRoom);
 
   const sessionRef = useRef(null);
+  // Played-history cache: room:state fires often during a question, and
+  // re-parsing up to 12,000 ids from localStorage on every broadcast was
+  // a main-thread stall. Load once, keep a Set, write through on change.
+  const historyRef = useRef(null);
+  const getHistory = useCallback(() => {
+    if (!historyRef.current) {
+      const ids = readHistory();
+      historyRef.current = { ids, set: new Set(ids) };
+    }
+    return historyRef.current;
+  }, []);
   const mutedRef = useRef(muted);
   const noticeTimer = useRef(null);
   const audioRef = useRef(null);
@@ -167,22 +178,30 @@ export default function App() {
 
   const rememberQuestion = useCallback((questionId) => {
     if (!questionId) return;
-    const history = readHistory();
-    if (history.includes(questionId)) return;
-    history.push(questionId);
-    writeHistory(history);
-    setPlayedCount(Math.min(history.length, MAX_HISTORY_IDS));
-  }, []);
+    const history = getHistory();
+    if (history.set.has(questionId)) return;
+    history.set.add(questionId);
+    history.ids.push(questionId);
+    if (history.ids.length > MAX_HISTORY_IDS) {
+      history.ids = history.ids.slice(-MAX_HISTORY_IDS);
+      history.set = new Set(history.ids);
+    }
+    writeHistory(history.ids);
+    setPlayedCount(history.ids.length);
+  }, [getHistory]);
 
   const forgetQuestions = useCallback((questionIds) => {
     if (!Array.isArray(questionIds) || !questionIds.length) return;
     const drop = new Set(questionIds);
-    const history = readHistory().filter((id) => !drop.has(id));
-    writeHistory(history);
-    setPlayedCount(history.length);
-  }, []);
+    const history = getHistory();
+    history.ids = history.ids.filter((id) => !drop.has(id));
+    history.set = new Set(history.ids);
+    writeHistory(history.ids);
+    setPlayedCount(history.ids.length);
+  }, [getHistory]);
 
   const resetHistory = useCallback(() => {
+    historyRef.current = { ids: [], set: new Set() };
     writeHistory([]);
     setPlayedCount(0);
     showNotice('تصفّرت الأسئلة المستخدمة — الغرف الجديدة ممكن تعيد أسئلة لعبتها قبل');
@@ -217,8 +236,10 @@ export default function App() {
       if (!response?.ok) return;
       const receivedAt = Date.now();
       const offset = response.serverNow - Math.round((clientSentAt + receivedAt) / 2);
+      // Only publish meaningful corrections; a few ms of drift must not
+      // re-render the whole screen every sync.
+      if (Math.abs(offset - offsetRef.current) > 250) setOffsetMs(offset);
       offsetRef.current = offset;
-      setOffsetMs(offset);
     });
   }, []);
 
@@ -346,15 +367,29 @@ export default function App() {
         setTop5Winners({});
       } else if (state.question && (state.phase === 'question' || state.phase === 'reveal')) {
         rememberQuestion(state.question.id);
-        setQuestionInfo((previous) => ({
-          question: state.question,
-          index: state.questionIndex,
-          total: state.questionTotal,
-          startedAt: state.timing?.startedAt ?? previous?.startedAt ?? null,
-          endsAt: state.timing?.endsAt ?? previous?.endsAt ?? null,
-          duration: state.timing?.duration ?? previous?.duration ?? null,
-        }));
-        if (state.phase === 'reveal' && state.reveal) setReveal(state.reveal);
+        setQuestionInfo((previous) => {
+          const endsAt = state.timing?.endsAt ?? previous?.endsAt ?? null;
+          if (previous?.question?.id === state.question.id
+            && previous.index === state.questionIndex
+            && previous.endsAt === endsAt) return previous;
+          return {
+            question: state.question,
+            index: state.questionIndex,
+            total: state.questionTotal,
+            startedAt: state.timing?.startedAt ?? previous?.startedAt ?? null,
+            endsAt,
+            duration: state.timing?.duration ?? previous?.duration ?? null,
+          };
+        });
+        if (state.phase === 'reveal' && state.reveal) {
+          setReveal((previous) => (
+            previous?.questionId === state.reveal.questionId
+            && previous?.reason === state.reveal.reason
+            && Boolean(previous?.closestAwarded) === Boolean(state.reveal.closestAwarded)
+              ? previous
+              : state.reveal
+          ));
+        }
         if (state.top5?.found) {
           const winners = {};
           for (const slot of state.top5.found) {
@@ -367,7 +402,9 @@ export default function App() {
               responseMs: slot.responseMs,
             };
           }
-          setTop5Winners(winners);
+          setTop5Winners((previous) => (
+            JSON.stringify(previous) === JSON.stringify(winners) ? previous : winners
+          ));
         }
       } else if (state.phase === 'finished') {
         setStandings((previous) => previous || state.leaderboard || state.players);
@@ -397,24 +434,26 @@ export default function App() {
       setTop5Winners({});
       if (payload.serverNow) {
         const offset = payload.serverNow - Date.now();
+        if (Math.abs(offset - offsetRef.current) > 250) setOffsetMs(offset);
         offsetRef.current = offset;
-        setOffsetMs(offset);
       }
     };
     const onQuestionUpdated = (payload) => {
       setQuestionInfo((previous) => (previous ? { ...previous, endsAt: payload.endsAt } : previous));
       if (payload.serverNow) {
         const offset = payload.serverNow - Date.now();
+        if (Math.abs(offset - offsetRef.current) > 250) setOffsetMs(offset);
         offsetRef.current = offset;
-        setOffsetMs(offset);
       }
     };
     const onChatMessage = (message) => {
-      setMessages((previous) => (
-        previous.some((item) => item.messageId === message.messageId)
-          ? previous
-          : [...previous, message]
-      ));
+      setMessages((previous) => {
+        if (previous.some((item) => item.messageId === message.messageId)) return previous;
+        // Cap the feed: rendering an ever-growing list on every guess is
+        // what made scrolling and typing stutter in long questions.
+        const next = [...previous, message];
+        return next.length > 80 ? next.slice(-80) : next;
+      });
     };
     const onAnswerCorrect = (payload) => {
       setCorrectEvents((previous) => ({ ...previous, [payload.messageId]: payload }));
@@ -539,7 +578,7 @@ export default function App() {
   }, [forgetQuestions, playTone, rememberQuestion, resumeWithSession, saveSession, showNotice, syncClock]);
 
   useEffect(() => {
-    const timer = setInterval(syncClock, 15000);
+    const timer = setInterval(syncClock, 30000);
     return () => clearInterval(timer);
   }, [syncClock]);
 
@@ -624,18 +663,18 @@ export default function App() {
     });
   };
 
-  const handleSelectQuestion = (category, points, side) => {
-    if (!room) return;
+  const handleSelectQuestion = useCallback((category, points, side) => {
+    if (!sessionRef.current) return;
     socket.emit('game:select', { category, points, side }, (response) => {
       if (!response?.ok) showNotice(response?.error?.message || 'تعذر اختيار السؤال');
     });
-  };
+  }, [showNotice]);
 
   // Host actions must never fail silently: if the server does not ack
   // within 4s (e.g. it is still running an old deploy without these
   // handlers), tell the host plainly instead of doing nothing.
-  const handleHostControl = (event, payload = {}) => new Promise((resolve) => {
-    if (!room) {
+  const handleHostControl = useCallback((event, payload = {}) => new Promise((resolve) => {
+    if (!sessionRef.current) {
       resolve(false);
       return;
     }
@@ -657,18 +696,18 @@ export default function App() {
       }
       resolve(true);
     });
-  });
+  }), [showNotice]);
 
-  const handleSendAnswer = (text, questionId) => {
+  const handleSendAnswer = useCallback((text, questionId) => {
     const clientMessageId = createClientMessageId();
     socket.emit('chat:send', { questionId, clientMessageId, text }, (response) => {
       if (!response?.ok) {
         showNotice(response?.error?.message || 'تعذر إرسال الإجابة');
       }
     });
-  };
+  }, [showNotice]);
 
-  const handleLeave = () => {
+  const handleLeave = useCallback(() => {
     socket.emit('room:leave', {}, () => {});
     saveSession(null);
     setRoom(null);
@@ -681,7 +720,13 @@ export default function App() {
     setStandings(null);
     setError('');
     window.history.replaceState(null, '', '/');
-  };
+  }, [saveSession]);
+
+  const toggleTheme = useCallback(
+    () => setTheme((value) => (value === 'dark' ? 'light' : 'dark')),
+    [],
+  );
+  const toggleMute = useCallback(() => setMuted((value) => !value), []);
 
   const isHost = Boolean(room && room.hostId === playerId);
   const savedName = session?.name || initialSession?.name || '';
@@ -752,11 +797,11 @@ export default function App() {
   return (
     <div className="app-shell">
       <TopBar
-        room={room}
+        roomCode={room?.code || ''}
         theme={theme}
-        onToggleTheme={() => setTheme((value) => (value === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={toggleTheme}
         muted={muted}
-        onToggleMute={() => setMuted((value) => !value)}
+        onToggleMute={toggleMute}
         connection={connection}
         onLeave={handleLeave}
       />

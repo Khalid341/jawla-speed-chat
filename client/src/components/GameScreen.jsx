@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import Countdown from './Countdown.jsx';
 import Leaderboard from './Leaderboard.jsx';
 import { formatResponseTime } from '../utils.js';
@@ -8,6 +8,208 @@ function questionTypeLabel(type) {
   if (type === 'top5') return 'توب 5';
   return 'نصي';
 }
+
+// --- Memoized pieces -----------------------------------------------------
+// Typing an answer or receiving a guess used to re-render the whole game
+// screen (36 board tiles, leaderboard, every chat row). These pieces keep
+// their own state / skip renders when their inputs did not change.
+
+const ChatMessageRow = memo(function ChatMessageRow({ message, correct, isMine }) {
+  return (
+    <div
+      className={`chat-message ${correct ? 'correct' : ''} ${isMine ? 'mine' : ''} ${message.private ? 'private-wrong' : ''}`}
+    >
+      <div className="chat-meta">
+        <strong>{message.name}</strong>
+        {correct && <span className="chat-badge">إجابة صحيحة</span>}
+        {message.private && <span className="chat-badge private-badge">محاولة خاطئة — تظهر لك فقط</span>}
+        {correct?.responseMs !== undefined && (
+          <span className="chat-winner-time">
+            {message.name} — {formatResponseTime(correct.responseMs)}
+          </span>
+        )}
+      </div>
+      <div className="chat-text">{message.text}</div>
+      {correct?.points !== undefined && (
+        <div className="chat-points">
+          +{correct.points} نقطة
+          {correct.rank ? ` · المركز ${correct.rank}` : ''}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const ChatMessages = memo(function ChatMessages({ messages, correctEvents, playerId }) {
+  const containerRef = useRef(null);
+  const pinnedRef = useRef(true);
+  const frameRef = useRef(0);
+
+  // Auto-scroll ONLY inside the chat container, batched into one animation
+  // frame so a burst of guesses does one layout read/write, not one each.
+  // Respect a player who scrolled up to read history.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return undefined;
+    const last = messages[messages.length - 1];
+    if (!pinnedRef.current && last?.playerId !== playerId) return undefined;
+    cancelAnimationFrame(frameRef.current);
+    frameRef.current = requestAnimationFrame(() => {
+      container.scrollTop = container.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frameRef.current);
+  }, [messages, correctEvents, playerId]);
+
+  // Render only the newest rows; older guesses stay out of the DOM.
+  const visible = messages.length > 60 ? messages.slice(-60) : messages;
+  return (
+    <div
+      className="chat-messages"
+      role="log"
+      aria-live="polite"
+      ref={containerRef}
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+      }}
+    >
+      {visible.length === 0 && (
+        <div className="chat-empty">أول إجابة صحيحة تظهر هنا بالأخضر مع زمنها.</div>
+      )}
+      {visible.map((message) => (
+        <ChatMessageRow
+          key={message.messageId}
+          message={message}
+          correct={correctEvents?.[message.messageId]
+            || (message.verdict === 'correct' ? { name: message.name } : null)}
+          isMine={message.playerId === playerId}
+        />
+      ))}
+    </div>
+  );
+});
+
+// Owns the input text so each keystroke re-renders only this small form,
+// not the board/chat/leaderboard. Remounted per question via `key`.
+function AnswerForm({ canAnswer, questionId, onSendAnswer }) {
+  const [text, setText] = useState('');
+  const submit = (event) => {
+    event.preventDefault();
+    const value = text.trim();
+    if (!value || !canAnswer || !questionId) return;
+    onSendAnswer(value, questionId);
+    setText('');
+  };
+  return (
+    <form className="chat-form" onSubmit={submit}>
+      <input
+        className="chat-input"
+        type="text"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        placeholder={canAnswer ? 'اكتب الإجابة هنا...' : 'انتظر السؤال التالي...'}
+        maxLength={200}
+        disabled={!canAnswer}
+        autoComplete="off"
+        aria-label="إجابة الشات"
+      />
+      <button className="btn primary" type="submit" disabled={!canAnswer || !text.trim()}>
+        إرسال
+      </button>
+    </form>
+  );
+}
+
+function boardPropsEqual(previous, next) {
+  return previous.isHost === next.isHost
+    && previous.phase === next.phase
+    && previous.activeCategory === next.activeCategory
+    && previous.categories === next.categories
+    && previous.selectedKey === next.selectedKey
+    && previous.usedKey === next.usedKey;
+}
+
+const CategoryBoard = memo(function CategoryBoard({
+  selectedCategories,
+  categories,
+  usedSlots,
+  activeCategory,
+  isHost,
+  phase,
+  onSelectQuestion,
+}) {
+  const categoryByName = useMemo(
+    () => new Map((categories || []).map((category) => [category.name, category])),
+    [categories],
+  );
+  if (!selectedCategories.length) return null;
+  const isBoardPhase = phase === 'board';
+  const renderPointButton = (category, point, side) => {
+    const used = usedSlots.has(`${category}|${point}|${side}`);
+    const disabled = !isHost || used || phase !== 'board';
+    return (
+      <button
+        key={`${side}-${point}`}
+        type="button"
+        className={`category-point-btn ${used ? 'used' : ''}`}
+        onClick={() => {
+          if (!disabled) onSelectQuestion(category, point, side);
+        }}
+        disabled={disabled}
+        title={used ? 'تم استخدام هذا السؤال' : `اختر سؤال ${point}`}
+      >
+        {point}
+      </button>
+    );
+  };
+  return (
+    <section className="card category-board-card compact">
+      <div className="section-title-row">
+        <div>
+          <span className="eyebrow">{isBoardPhase ? 'اختر السؤال' : 'فئات الجولة'}</span>
+          <h3>
+            {isBoardPhase
+              ? (isHost ? 'اضغط 200 أو 400 أو 600' : 'بانتظار اختيار المضيف')
+              : 'الفئات المختارة'}
+          </h3>
+        </div>
+        <span className="chip">{selectedCategories.length} فئات</span>
+      </div>
+      <div className="category-board-grid">
+        {selectedCategories.map((name) => {
+          const meta = categoryByName.get(name);
+          const active = activeCategory === name;
+          const points = [200, 400, 600];
+          return (
+            <div key={name} className={`category-board-item ${active ? 'active' : ''}`}>
+              <div className="category-board-points">
+                {points.map((point) => renderPointButton(name, point, 'right'))}
+              </div>
+              <div className="category-board-visual">
+                {meta?.image ? (
+                  <img
+                    src={meta.image}
+                    alt={name}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <span className="category-board-fallback">{meta?.shortName || name.slice(0, 4)}</span>
+                )}
+                <strong className="category-board-name">{name}</strong>
+              </div>
+              <div className="category-board-points">
+                {points.map((point) => renderPointButton(name, point, 'left'))}
+              </div>
+              {active && <span className="category-now">السؤال الحالي</span>}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}, boardPropsEqual);
 
 export default function GameScreen({
   room,
@@ -24,14 +226,11 @@ export default function GameScreen({
   onHostControl,
   notice,
 }) {
-  const [text, setText] = useState('');
   const [imageOpen, setImageOpen] = useState(false);
   const [imageState, setImageState] = useState('loading');
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
   const [dismissedRevealKey, setDismissedRevealKey] = useState('');
-  const chatMessagesRef = useRef(null);
-  const chatPinnedRef = useRef(true);
   const questionCardRef = useRef(null);
   const scrolledQuestionRef = useRef(null);
 
@@ -58,51 +257,15 @@ export default function GameScreen({
   const slotPoints = question?.slotPoints
     || Array(5).fill(Math.round((Number(question?.points) || 0) / 5));
   const selectedCategories = room.settings?.categories || [];
-  const categoryByName = new Map((categories || []).map((category) => [category.name, category]));
   const isHost = room.hostId === playerId;
   const revealKey = reveal
     ? `${question?.id || ''}:${reveal.reason || ''}:${reveal.closestAwarded ? 'awarded' : ''}`
     : '';
   const isBoardPhase = phase === 'board';
   const boardSlots = Array.isArray(room.board) ? room.board : [];
-  const renderPointButton = (category, point, side) => {
-    const used = boardSlots.some((slot) => (
-      slot.category === category && slot.points === point && slot.side === side && slot.used
-    ));
-    const disabled = !isHost || used || phase !== 'board';
-    return (
-      <button
-        key={`${side}-${point}`}
-        type="button"
-        className={`category-point-btn ${used ? 'used' : ''}`}
-        onClick={() => {
-          if (!disabled) onSelectQuestion(category, point, side);
-        }}
-        disabled={disabled}
-        title={used ? 'تم استخدام هذا السؤال' : `اختر سؤال ${point}`}
-      >
-        {point}
-      </button>
-    );
-  };
-
-  // Auto-scroll ONLY inside the chat container. scrollIntoView here used to
-  // scroll the whole page on every answer, so the screen jumped whenever
-  // anyone guessed. Also respect a player who scrolled up to read history:
-  // only follow new messages while pinned near the bottom (or own message).
-  useEffect(() => {
-    const container = chatMessagesRef.current;
-    if (!container) return;
-    const last = messages[messages.length - 1];
-    if (chatPinnedRef.current || last?.playerId === playerId) {
-      container.scrollTop = container.scrollHeight;
-    }
-  }, [messages, correctEvents, playerId]);
-
   useEffect(() => {
     setImageOpen(false);
     setImageState('loading');
-    setText('');
   }, [question?.id]);
 
   // When a tile (200/400/600) is picked, bring the question to the top of
@@ -135,14 +298,6 @@ export default function GameScreen({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [imageOpen, confirmEnd]);
 
-  const submit = (event) => {
-    event.preventDefault();
-    const value = text.trim();
-    if (!value || !canAnswer || !question?.id) return;
-    onSendAnswer(value, question.id);
-    setText('');
-  };
-
   const top5Slots = Array.from({ length: question?.slotCount || 5 }, (_, index) => {
     const liveWinner = top5Winners?.[index];
     const revealSlot = reveal?.slots?.find((slot) => slot.slotIndex === index);
@@ -157,50 +312,26 @@ export default function GameScreen({
     };
   });
 
-  const categoryBoard = selectedCategories.length > 0 ? (
-    <section className="card category-board-card compact">
-      <div className="section-title-row">
-        <div>
-          <span className="eyebrow">{isBoardPhase ? 'اختر السؤال' : 'فئات الجولة'}</span>
-          <h3>
-            {isBoardPhase
-              ? (isHost ? 'اضغط 200 أو 400 أو 600' : 'بانتظار اختيار المضيف')
-              : 'الفئات المختارة'}
-          </h3>
-        </div>
-        <span className="chip">{selectedCategories.length} فئات</span>
-      </div>
-      <div className="category-board-grid">
-        {selectedCategories.map((name) => {
-          const meta = categoryByName.get(name);
-          const active = question?.category === name;
-          const points = [200, 400, 600];
-          return (
-            <div
-              key={name}
-              className={`category-board-item ${active ? 'active' : ''}`}
-            >
-              <div className="category-board-points">
-                {points.map((point) => renderPointButton(name, point, 'right'))}
-              </div>
-              <div className="category-board-visual">
-                {meta?.image ? (
-                  <img src={meta.image} alt={name} loading="lazy" referrerPolicy="no-referrer" />
-                ) : (
-                  <span className="category-board-fallback">{meta?.shortName || name.slice(0, 4)}</span>
-                )}
-                <strong className="category-board-name">{name}</strong>
-              </div>
-              <div className="category-board-points">
-                {points.map((point) => renderPointButton(name, point, 'left'))}
-              </div>
-              {active && <span className="category-now">السؤال الحالي</span>}
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  ) : null;
+  const usedSlots = useMemo(() => {
+    const set = new Set();
+    for (const slot of boardSlots) {
+      if (slot.used) set.add(`${slot.category}|${slot.points}|${slot.side}`);
+    }
+    return set;
+  }, [boardSlots]);
+  const categoryBoard = (
+    <CategoryBoard
+      selectedCategories={selectedCategories}
+      selectedKey={selectedCategories.join('|')}
+      categories={categories}
+      usedSlots={usedSlots}
+      usedKey={[...usedSlots].sort().join('|')}
+      activeCategory={question?.category || ''}
+      isHost={isHost}
+      phase={phase}
+      onSelectQuestion={onSelectQuestion}
+    />
+  );
 
   const runHostAction = async (event, payload) => {
     if (pendingAction) return;
@@ -293,6 +424,7 @@ export default function GameScreen({
                         className="question-image"
                         src={question.imageUrl}
                         alt="صورة السؤال"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         style={imageState === 'loading' ? { display: 'none' } : undefined}
                         onLoad={() => setImageState('loaded')}
@@ -382,66 +514,18 @@ export default function GameScreen({
               </span>
             </div>
 
-            <div
-              className="chat-messages"
-              role="log"
-              aria-live="polite"
-              ref={chatMessagesRef}
-              onScroll={(event) => {
-                const el = event.currentTarget;
-                chatPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
-              }}
-            >
-              {messages.length === 0 && (
-                <div className="chat-empty">أول إجابة صحيحة تظهر هنا بالأخضر مع زمنها.</div>
-              )}
-              {messages.map((message) => {
-                const correct = correctEvents?.[message.messageId]
-                  || (message.verdict === 'correct' ? { name: message.name } : null);
-                const isMine = message.playerId === playerId;
-                return (
-                  <div
-                    key={message.messageId}
-                    className={`chat-message ${correct ? 'correct' : ''} ${isMine ? 'mine' : ''} ${message.private ? 'private-wrong' : ''}`}
-                  >
-                    <div className="chat-meta">
-                      <strong>{message.name}</strong>
-                      {correct && <span className="chat-badge">إجابة صحيحة</span>}
-                      {message.private && <span className="chat-badge private-badge">محاولة خاطئة — تظهر لك فقط</span>}
-                      {correct?.responseMs !== undefined && (
-                        <span className="chat-winner-time">
-                          {message.name} — {formatResponseTime(correct.responseMs)}
-                        </span>
-                      )}
-                    </div>
-                    <div className="chat-text">{message.text}</div>
-                    {correct?.points !== undefined && (
-                      <div className="chat-points">
-                        +{correct.points} نقطة
-                        {correct.rank ? ` · المركز ${correct.rank}` : ''}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            <ChatMessages
+              messages={messages}
+              correctEvents={correctEvents}
+              playerId={playerId}
+            />
 
-            <form className="chat-form" onSubmit={submit}>
-              <input
-                className="chat-input"
-                type="text"
-                value={text}
-                onChange={(event) => setText(event.target.value)}
-                placeholder={canAnswer ? 'اكتب الإجابة هنا...' : 'انتظر السؤال التالي...'}
-                maxLength={200}
-                disabled={!canAnswer}
-                autoComplete="off"
-                aria-label="إجابة الشات"
-              />
-              <button className="btn primary" type="submit" disabled={!canAnswer || !text.trim()}>
-                إرسال
-              </button>
-            </form>
+            <AnswerForm
+              key={question?.id || 'none'}
+              canAnswer={canAnswer}
+              questionId={question?.id}
+              onSendAnswer={onSendAnswer}
+            />
           </section>
         </section>
 

@@ -3394,3 +3394,86 @@ input:focus-visible {
     font-size: 13px;
   }
 }
+
+/* ===== Performance: smooth scrolling on mobile =====
+   Root causes of the lag: backdrop-filter blur(16px) on EVERY card over a
+   fixed-attachment gradient background (full-viewport repaint per scroll
+   frame), very large soft shadows, box-shadow animations, and dvh units
+   that resize panels as the mobile address bar shows/hides. */
+body {
+  background-attachment: scroll;
+}
+.card,
+.hero-chips span {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* Surfaces were translucent assuming the blur; make them near-opaque so
+   they still read well without it. */
+[data-theme="dark"] {
+  --surface: rgba(15, 23, 42, 0.94);
+  --surface-2: rgba(24, 35, 62, 0.92);
+  --surface-3: rgba(35, 50, 86, 0.94);
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  --shadow-soft: 0 6px 18px rgba(0, 0, 0, 0.26);
+}
+[data-theme="light"] {
+  --surface: rgba(255, 255, 255, 0.96);
+  --shadow: 0 10px 26px rgba(28, 42, 78, 0.13);
+  --shadow-soft: 0 6px 16px rgba(28, 42, 78, 0.09);
+}
+/* Overlays keep a light blur only (they are transient, not scrolled). */
+.confirm-overlay {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Countdown bar animates on the compositor (transform), not layout. */
+.countdown-fill {
+  width: 100%;
+  transform-origin: right center;
+  transition: transform 0.25s linear;
+  box-shadow: none;
+}
+/* Urgent pulse: opacity only, no animated box-shadow repaint. */
+@keyframes urgentPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
+}
+@keyframes winnerPop {
+  0% { opacity: 0.4; }
+  100% { opacity: 1; }
+}
+
+/* Stable viewport units: svh does not change when the address bar hides,
+   so panels stop resizing mid-scroll (dvh did). */
+.question-image-wrap {
+  height: min(240px, 34svh);
+}
+.reveal-panel {
+  max-height: min(52svh, 520px);
+}
+@media (max-width: 1020px) {
+  .chat-messages {
+    height: clamp(220px, 38svh, 340px);
+    -webkit-overflow-scrolling: touch;
+    contain: layout paint;
+  }
+  .reveal-panel {
+    max-height: 48svh;
+  }
+  /* Sticky answer form + fixed sheet: smaller shadow, own layer. */
+  .game-page.phase-question .chat-form,
+  .game-page.phase-reveal .chat-form {
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  }
+}
+
+/* Lobby: ~190 category buttons — skip rendering off-screen groups. */
+.category-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+.category-btn {
+  transition: border-color 0.15s ease, background 0.15s ease;
+}

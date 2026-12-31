@@ -1,5 +1,7 @@
-export default function TopBar({
-  room,
+import { memo } from 'react';
+
+export default memo(function TopBar({
+  roomCode,
   theme,
   onToggleTheme,
   muted,
@@ -22,10 +24,10 @@ export default function TopBar({
         </div>
       </div>
 
-      {room && (
+      {roomCode && (
         <div className="room-pill">
           <span>الغرفة</span>
-          <strong dir="ltr">{room.code}</strong>
+          <strong dir="ltr">{roomCode}</strong>
         </div>
       )}
 
@@ -39,7 +41,7 @@ export default function TopBar({
         <button type="button" className="icon-btn" onClick={onToggleMute} aria-label="تبديل الصوت">
           {muted ? 'تشغيل الصوت' : 'كتم الصوت'}
         </button>
-        {room && (
+        {roomCode && (
           <button type="button" className="icon-btn danger" onClick={onLeave}>
             مغادرة
           </button>
@@ -47,4 +49,4 @@ export default function TopBar({
       </div>
     </header>
   );
-}
+});

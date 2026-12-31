@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { copyText, inviteLinkFor } from '../utils.js';
 import CategoryIcon from './CategoryIcon.jsx';
 
@@ -44,8 +44,10 @@ export default function LobbyScreen({
   }, [allCategories]);
   const [activeGroup, setActiveGroup] = useState('all');
   const [categorySearch, setCategorySearch] = useState('');
+  // Defer filtering ~190 categories so typing in search stays responsive.
+  const deferredSearch = useDeferredValue(categorySearch);
   const visibleGroups = useMemo(() => {
-    const term = categorySearch.trim().toLowerCase();
+    const term = deferredSearch.trim().toLowerCase();
     return groupedCategories
       .filter(([groupName]) => activeGroup === 'all' || activeGroup === groupName)
       .map(([groupName, list]) => [
@@ -53,7 +55,7 @@ export default function LobbyScreen({
         list.filter((category) => !term || category.name.toLowerCase().includes(term)),
       ])
       .filter(([, list]) => list.length > 0);
-  }, [groupedCategories, activeGroup, categorySearch]);
+  }, [groupedCategories, activeGroup, deferredSearch]);
 
   const copyValue = async (value, label) => {
     const success = await copyText(value);
@@ -233,7 +235,7 @@ export default function LobbyScreen({
                       >
                         <span className="category-thumb">
                           {category.image ? (
-                            <img src={category.image} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                            <img src={category.image} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
                           ) : (
                             <CategoryIcon name={category.icon} size={18} />
                           )}
