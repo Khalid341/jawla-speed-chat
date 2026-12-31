@@ -3847,3 +3847,448 @@ h1, h2, h3 { letter-spacing: -0.01em; }
   .btn, .category-btn, .category-point-btn,
   .selection-progress-fill, .round-progress-fill { transition: none; }
 }
+
+/* ===== Mobile answering layout + scroll-jank pass =====
+   The page itself no longer scrolls during a game on phones. The app is
+   sized to the visual viewport (JS sets --game-vvh/--game-vv-top from
+   visualViewport), so opening the keyboard shrinks the game area instead
+   of pushing the question under the keyboard. Inside that fixed area:
+   question card (top, internally scrollable only if very long) ->
+   host controls -> chat (flexible, internal scroll) -> answer form
+   pinned at the bottom of the visible area. Board phase swaps the
+   flexible area to the category board + leaderboard. */
+.mobile-sidebar-toggle,
+.mobile-sidebar-close {
+  display: none;
+}
+.game-main > .host-controls {
+  margin-top: 0;
+}
+
+@media (max-width: 1020px) {
+  html.jawla-game-active,
+  html.jawla-game-active body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  html.jawla-game-active body {
+    /* Solid background: the layered radial gradients repainted a huge
+       area on every scroll frame on mid-range phones. */
+    background: var(--bg);
+  }
+  html.jawla-game-active .app-shell {
+    position: fixed;
+    inset-inline: 0;
+    top: var(--game-vv-top, 0px);
+    height: var(--game-vvh, 100svh);
+    min-height: 0;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  /* Compact one-row top bar during games. */
+  html.jawla-game-active .topbar {
+    flex: 0 0 48px;
+    min-height: 48px;
+    margin: 0 0 6px;
+    padding: 0 2px;
+    flex-wrap: nowrap;
+    gap: 6px;
+    contain: layout paint;
+  }
+  html.jawla-game-active .brand-mark { width: 40px; height: 40px; border-radius: 13px; font-size: 14px; }
+  html.jawla-game-active .brand-text { display: none; }
+  html.jawla-game-active .room-pill { order: 0; padding: 6px 9px; min-height: 40px; }
+  html.jawla-game-active .topbar-actions {
+    width: auto;
+    margin-inline-start: auto;
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+  html.jawla-game-active .connection-dot {
+    order: 0;
+    width: 34px;
+    min-height: 40px;
+    padding: 6px;
+    justify-content: center;
+    font-size: 0;
+  }
+  html.jawla-game-active .connection-dot::before { width: 10px; height: 10px; }
+  /* Theme toggle is the least-needed control mid-game; hiding it keeps
+     mute + leave reachable at 320px. It returns outside the game. */
+  html.jawla-game-active .topbar-actions .icon-btn:first-of-type { display: none; }
+  html.jawla-game-active .icon-btn {
+    min-height: 40px;
+    padding: 6px 9px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .game-page {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .game-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .game-main {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+    order: 0;
+  }
+
+  /* Cheap paint inside the game: solid surfaces, no card shadows or
+     gradients on scrolling areas, no entrance/pulse animations. */
+  .game-page .card,
+  .game-page .leaderboard-card,
+  .game-page .category-board-item,
+  .game-page .top5-slot,
+  .game-page .chat-message,
+  .game-page .leaderboard-row {
+    background: var(--surface);
+    box-shadow: none;
+  }
+  .game-page .chat-message,
+  .game-page .top5-slot,
+  .game-page .leaderboard-row,
+  .game-page .category-board-visual {
+    background: var(--surface-2);
+  }
+  .game-page .question-card {
+    background: var(--surface);
+    animation: none;
+  }
+  .game-page .chat-message.correct,
+  .game-page .countdown.urgent {
+    animation: none;
+  }
+  .game-page .category-point-btn.used { filter: none; }
+  .game-page .btn.primary { box-shadow: none; }
+  .game-page .countdown-fill { transition: none; }
+
+  /* Explicit order: older rules set question/chat order, which would
+     otherwise float the newly external host bar above the question. */
+  .game-page .game-main > .question-card { order: 1; }
+  .game-page .game-main > .host-controls { order: 2; }
+  .game-page .game-main > .chat-panel { order: 3; }
+
+  /* Question stays pinned at the top of the game area. Only an unusually
+     long question scrolls inside its own card. */
+  .game-page .question-card {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 50%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    padding: 12px;
+    contain: layout paint;
+    scrollbar-width: thin;
+  }
+  .game-page .question-head { margin-bottom: 8px; gap: 5px; }
+  .game-page .question-head .chip,
+  .game-page .question-progress { padding: 4px 8px; font-size: 11px; }
+  .game-page .round-progress { height: 5px; margin-bottom: 8px; }
+  .game-page .question-text {
+    font-size: clamp(19px, 5.6vw, 24px);
+    line-height: 1.45;
+    margin-bottom: 8px;
+  }
+  .game-page .question-image-wrap {
+    height: clamp(118px, 24svh, 190px);
+    min-height: 0;
+    margin-bottom: 8px;
+    contain: layout paint;
+  }
+  .game-page .top5-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+  .game-page .top5-slot {
+    min-height: 66px;
+    padding: 6px 5px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-content: start;
+    gap: 3px 4px;
+    contain: layout paint;
+  }
+  .game-page .slot-rank { width: 22px; height: 22px; border-radius: 7px; font-size: 10px; }
+  .game-page .slot-points { font-size: 11px; }
+  .game-page .slot-content {
+    grid-column: 1 / -1;
+    min-height: 0;
+    justify-content: flex-start;
+  }
+  .game-page .slot-content strong,
+  .game-page .slot-answer {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+  .game-page .slot-time,
+  .game-page .slot-pending { font-size: 9px; }
+  .game-page .question-footer { margin-top: 0; }
+  .game-page .countdown {
+    min-height: 54px;
+    padding: 8px 10px;
+    contain: layout paint;
+  }
+  .game-page .countdown-head { margin-bottom: 5px; }
+  .game-page .countdown-value { font-size: 24px; }
+  .game-page .countdown-track { height: 5px; }
+
+  .game-page .host-controls {
+    flex: 0 0 auto;
+    padding: 7px;
+    contain: layout paint;
+  }
+  .game-page .host-controls-label { display: none; }
+  .game-page .host-controls-actions { width: 100%; }
+  .game-page .host-btn {
+    min-height: 44px;
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+
+  /* Chat takes whatever height is left; the answer form is in-flow at
+     its bottom (not sticky), so it always sits just above the keyboard
+     while the question remains visible above it. */
+  .game-page .chat-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 10px;
+    overflow: hidden;
+    contain: layout paint;
+  }
+  .game-page .chat-head {
+    flex: 0 0 auto;
+    min-height: 38px;
+    margin-bottom: 6px;
+    gap: 6px;
+  }
+  .game-page .chat-head .eyebrow { display: none; }
+  .game-page .chat-head h3 { font-size: 15px; margin: 0; }
+  .game-page .chat-hint { max-width: 34%; font-size: 11px; }
+  .mobile-sidebar-toggle {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding-inline: 10px;
+    white-space: nowrap;
+  }
+  .game-page.phase-board .mobile-sidebar-toggle { display: none; }
+  .game-page .chat-messages {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    max-height: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    contain: layout paint;
+    scrollbar-width: thin;
+  }
+  .game-page.phase-question .chat-form,
+  .game-page.phase-reveal .chat-form,
+  .game-page .chat-form {
+    position: static;
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: row;
+    gap: 7px;
+    margin-top: 7px;
+    padding: 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 16px;
+    background: var(--surface-2);
+    box-shadow: none;
+  }
+  .game-page .chat-form .chat-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 48px;
+    font-size: 16px;
+  }
+  .game-page .chat-form .btn {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 76px;
+    min-height: 48px;
+    padding-inline: 14px;
+  }
+
+  /* Standings/board: hidden during a question (toggle opens an overlay),
+     in-flow and scrollable during board selection with the board first. */
+  .game-page .game-sidebar { display: none; }
+  .game-page.phase-board .game-main { flex: 0 0 auto; }
+  .game-page.phase-board .question-card {
+    max-height: none;
+    overflow: visible;
+    padding: 10px 12px;
+  }
+  .game-page.phase-board .question-loading h2 { font-size: 18px; margin-bottom: 2px; }
+  .game-page.phase-board .question-loading p { display: none; }
+  .game-page.phase-board .chat-panel {
+    flex: 0 0 122px;
+    padding: 8px 10px;
+  }
+  .game-page.phase-board .chat-head { min-height: 30px; }
+  .game-page.phase-board .game-sidebar,
+  .game-page.sidebar-open .game-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    scrollbar-width: thin;
+  }
+  .game-page.phase-board .game-sidebar {
+    flex: 1 1 auto;
+    order: 0;
+    padding-inline-end: 1px;
+  }
+  .game-page.sidebar-open:not(.phase-board) .game-sidebar {
+    position: fixed;
+    z-index: 60;
+    inset-inline: 8px;
+    top: calc(var(--game-vv-top, 0px) + 56px);
+    bottom: calc(var(--game-keyboard-inset, 0px) + 8px + env(safe-area-inset-bottom));
+    padding: 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 20px;
+    background: var(--bg-2);
+    contain: layout paint;
+  }
+  .game-page.sidebar-open:not(.phase-board) .mobile-sidebar-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+  }
+  .game-page .mobile-sidebar-close { order: -3; }
+  .game-page .category-board-card { order: -2; padding: 10px; }
+  .game-page .leaderboard-card { order: -1; padding: 10px; }
+  .game-page .room-mini-card { display: none; }
+  .game-page .category-board-card.compact .category-board-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .game-page .category-board-card.compact .category-board-item {
+    grid-template-columns: 48px minmax(0, 1fr) 48px;
+    gap: 5px;
+    padding: 6px;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 146px;
+    contain: layout paint;
+  }
+  .game-page .category-board-card.compact .category-board-visual {
+    min-height: 74px;
+    padding: 4px;
+  }
+  .game-page .category-board-card.compact .category-board-visual img {
+    width: 42px;
+    height: 42px;
+    max-height: 42px;
+    object-fit: contain;
+  }
+  .game-page .category-board-card.compact .category-board-name {
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .game-page .category-board-card.compact .category-point-btn {
+    min-height: 44px;
+    font-size: 13px;
+  }
+  .game-page .leaderboard-row {
+    min-height: 56px;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 56px;
+  }
+
+  /* Reveal/closest sheet sits between question and input: above the
+     answer form and keyboard, capped so the question stays visible. */
+  .game-page .reveal-panel {
+    bottom: calc(var(--game-keyboard-inset, 0px) + 82px + env(safe-area-inset-bottom));
+    width: calc(100vw - 16px);
+    max-height: clamp(112px, calc(var(--game-vvh, 100svh) * 0.3), 260px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+    contain: layout paint;
+    animation: none;
+  }
+  .game-page .fixed-alert {
+    top: calc(var(--game-vv-top, 0px) + 56px);
+    box-shadow: none;
+  }
+
+  /* Keyboard open: reclaim every pixel for question + input. */
+  html.jawla-keyboard-open .topbar { display: none; }
+  html.jawla-keyboard-open .game-page .chat-head { display: none; }
+  html.jawla-keyboard-open .game-page .game-sidebar { display: none !important; }
+  html.jawla-keyboard-open .game-page .question-card { max-height: 56%; }
+  html.jawla-keyboard-open .game-page .question-image-wrap {
+    height: clamp(84px, 19svh, 118px);
+  }
+  html.jawla-keyboard-open .game-page .top5-slot { min-height: 54px; }
+  html.jawla-keyboard-open .game-page .countdown { min-height: 46px; padding: 6px 9px; }
+  html.jawla-keyboard-open .game-page .countdown-value { font-size: 20px; }
+  html.jawla-keyboard-open .game-page .chat-panel { padding: 8px; }
+  html.jawla-keyboard-open .game-page .host-btn { min-height: 40px; }
+  /* Compact sheet while typing: it overlays chat/host area only, never
+     the question above or the answer form below; closest rows scroll. */
+  html.jawla-keyboard-open .game-page .reveal-panel { max-height: 112px; }
+}
+
+@media (min-width: 600px) and (max-width: 1020px) {
+  .game-page .category-board-card.compact .category-board-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 380px) {
+  html.jawla-game-active .room-pill span { display: none; }
+  html.jawla-game-active .icon-btn { padding-inline: 7px; font-size: 10px; }
+  .game-page .chat-hint { display: none; }
+  .game-page .chat-form .btn { min-width: 68px; padding-inline: 10px; }
+  .mobile-sidebar-toggle { padding-inline: 8px; font-size: 11px; }
+}
+
+@media (max-height: 500px) and (orientation: landscape) and (max-width: 1020px) {
+  html.jawla-game-active .topbar { flex-basis: 42px; min-height: 42px; }
+  html.jawla-game-active .brand-mark { width: 36px; height: 36px; }
+  .game-page .question-card { max-height: 58%; padding: 9px 11px; }
+  .game-page .question-text { font-size: 18px; }
+  .game-page .question-image-wrap { height: 88px; }
+  .game-page .chat-head { display: none; }
+  .game-page .countdown { min-height: 44px; padding: 6px 9px; }
+  .game-page.phase-board .chat-panel { display: none; }
+  .game-page .category-board-card.compact .category-board-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

@@ -5,7 +5,9 @@ export default function Countdown({ endsAt, offsetMs, durationMs }) {
 
   useEffect(() => {
     setNow(Date.now() + offsetMs);
-    const timer = setInterval(() => setNow(Date.now() + offsetMs), 250);
+    // 500ms is plenty for a seconds display + bar and halves timer paints
+    // while the player is scrolling/typing on a phone.
+    const timer = setInterval(() => setNow(Date.now() + offsetMs), 500);
     return () => clearInterval(timer);
   }, [offsetMs, endsAt]);
 

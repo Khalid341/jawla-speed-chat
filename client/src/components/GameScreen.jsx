@@ -61,6 +61,27 @@ const ChatMessages = memo(function ChatMessages({ messages, correctEvents, playe
     return () => cancelAnimationFrame(frameRef.current);
   }, [messages, correctEvents, playerId]);
 
+  // Track whether the player is pinned to the newest guesses without
+  // reading layout on every scroll event (that forced synchronous layout
+  // during touch scrolling). A passive listener + one rAF check is enough.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return undefined;
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        pinnedRef.current = container.scrollHeight - container.scrollTop - container.clientHeight <= 80;
+      });
+    };
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      container.removeEventListener('scroll', onScroll);
+    };
+  }, []);
+
   // Render only the newest rows; older guesses stay out of the DOM.
   const visible = messages.length > 60 ? messages.slice(-60) : messages;
   return (
@@ -69,10 +90,6 @@ const ChatMessages = memo(function ChatMessages({ messages, correctEvents, playe
       role="log"
       aria-live="polite"
       ref={containerRef}
-      onScroll={(event) => {
-        const el = event.currentTarget;
-        pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
-      }}
     >
       {visible.length === 0 && (
         <div className="chat-empty">أول إجابة صحيحة تظهر هنا بالأخضر مع زمنها.</div>
@@ -115,6 +132,10 @@ function AnswerForm({ canAnswer, questionId, onSendAnswer }) {
         maxLength={200}
         disabled={!canAnswer}
         autoComplete="off"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="send"
         aria-label="إجابة الشات"
       />
       <button className="btn primary" type="submit" disabled={!canAnswer || !text.trim()}>
@@ -251,8 +272,8 @@ export default function GameScreen({
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
   const [dismissedRevealKey, setDismissedRevealKey] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const questionCardRef = useRef(null);
-  const scrolledQuestionRef = useRef(null);
 
   const question = questionInfo?.question || room.question;
   const phase = room.phase;
@@ -289,24 +310,58 @@ export default function GameScreen({
   }, [questionKey]);
   const currentImageState = imageState.id === questionKey ? imageState.state : 'loading';
 
-  // When a tile (200/400/600) is picked, bring the question to the top of
-  // the viewport immediately — the player should never scroll to find it.
+  // Mobile game viewport: lock page scroll and size the app to the
+  // *visual* viewport. When the keyboard opens, visualViewport shrinks
+  // while innerHeight often does not (iOS Safari), which is why the
+  // question used to slide under the keyboard. CSS variables are written
+  // directly (no React re-render) and only when the size actually changes
+  // by more than a couple of pixels, so scrolling stays cheap.
   useEffect(() => {
-    if (phase !== 'question' || !question?.id) return;
-    const scrollKey = `${room.round}:${questionIndex}:${question.id}`;
-    if (scrolledQuestionRef.current === scrollKey) return;
-    scrolledQuestionRef.current = scrollKey;
-    const card = questionCardRef.current;
-    if (!card) return;
-    const frame = requestAnimationFrame(() => {
-      const rect = card.getBoundingClientRect();
-      // Already looking at the question: don't move the screen at all.
-      if (rect.top >= 0 && rect.top <= window.innerHeight * 0.35) return;
-      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      card.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [phase, question?.id, questionIndex, room.round]);
+    const root = document.documentElement;
+    root.classList.add('jawla-game-active');
+    const viewport = window.visualViewport;
+    let frame = 0;
+    let lastHeight = 0;
+    let lastTop = -1;
+    const update = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const height = Math.round(viewport?.height || window.innerHeight);
+        const top = Math.round(viewport?.offsetTop || 0);
+        if (Math.abs(height - lastHeight) <= 2 && Math.abs(top - lastTop) <= 2) return;
+        lastHeight = height;
+        lastTop = top;
+        const keyboardInset = Math.max(0, window.innerHeight - height - top);
+        root.style.setProperty('--game-vvh', `${height}px`);
+        root.style.setProperty('--game-vv-top', `${top}px`);
+        root.style.setProperty('--game-keyboard-inset', `${keyboardInset}px`);
+        root.classList.toggle('jawla-keyboard-open', keyboardInset > 120);
+      });
+    };
+    update();
+    viewport?.addEventListener('resize', update);
+    viewport?.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener('resize', update);
+      viewport?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+      root.classList.remove('jawla-game-active', 'jawla-keyboard-open');
+      root.style.removeProperty('--game-vvh');
+      root.style.removeProperty('--game-vv-top');
+      root.style.removeProperty('--game-keyboard-inset');
+    };
+  }, []);
+
+  // A new question always starts with the standings/board overlay closed
+  // so the question + answer input own the small screen.
+  useEffect(() => {
+    if (phase === 'question') setSidebarOpen(false);
+  }, [phase, question?.id]);
 
   useEffect(() => {
     if (!imageOpen && !confirmEnd) return undefined;
@@ -401,7 +456,7 @@ export default function GameScreen({
   ) : null;
 
   return (
-    <main className={`game-page phase-${phase}`}>
+    <main className={`game-page phase-${phase} ${sidebarOpen ? 'sidebar-open' : ''}`}>
       {notice && <div className="alert fixed-alert">{notice}</div>}
 
       <div className="game-layout">
@@ -499,9 +554,6 @@ export default function GameScreen({
                 <div className="question-footer">
                   <Countdown endsAt={endsAt} offsetMs={offsetMs} durationMs={durationMs} />
                 </div>
-
-                {hostControls}
-
               </>
             ) : (
               <div className="question-loading">
@@ -516,10 +568,14 @@ export default function GameScreen({
                     ? (isHost ? 'اضغط على أحد أرقام النقاط في لوحة الفئات.' : 'سيبدأ السؤال فور اختيار المضيف.')
                     : 'سيظهر السؤال للجميع في نفس اللحظة.'}
                 </p>
-                {hostControls}
               </div>
             )}
           </div>
+
+          {/* Host controls live outside the (internally scrolling) question
+              card so skip/reveal/end are always visible on mobile, even
+              with the keyboard open and a long/image/top5 question. */}
+          {hostControls}
 
           <section className="card chat-panel">
             <div className="chat-head">
@@ -536,6 +592,14 @@ export default function GameScreen({
                       ? (isHost ? 'اختر سؤالًا من اللوحة' : 'بانتظار المضيف')
                       : 'انتظر السؤال'}
               </span>
+              <button
+                type="button"
+                className="btn ghost small mobile-sidebar-toggle"
+                aria-expanded={sidebarOpen}
+                onClick={() => setSidebarOpen((open) => !open)}
+              >
+                الصدارة والفئات
+              </button>
             </div>
 
             <ChatMessages
@@ -554,6 +618,13 @@ export default function GameScreen({
         </section>
 
         <aside className="game-sidebar">
+          <button
+            type="button"
+            className="btn ghost small mobile-sidebar-close"
+            onClick={() => setSidebarOpen(false)}
+          >
+            إغلاق الصدارة والفئات
+          </button>
           <Leaderboard leaderboard={leaderboard} playerId={playerId} />
           <div className="card room-mini-card">
             <span className="eyebrow">الغرفة</span>
