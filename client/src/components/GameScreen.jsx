@@ -5,6 +5,7 @@ import { formatResponseTime } from '../utils.js';
 
 function questionTypeLabel(type) {
   if (type === 'image') return 'صورة';
+  if (type === 'letter') return 'حرف';
   if (type === 'top5') return 'توب 5';
   return 'نصي';
 }
@@ -538,7 +539,19 @@ export default function GameScreen({
                   <div className="round-progress-fill" style={{ transform: `scaleX(${progressPercent / 100})` }} />
                 </div>
 
-                <h2 className={`question-text ${question.question?.length > 170 ? 'q-xlong' : question.question?.length > 95 ? 'q-long' : ''}`}>{question.question}</h2>
+                <div className={`question-prompt ${question.answerLetter ? 'has-letter' : ''}`}>
+                  {question.answerLetter && (
+                    <div
+                      className="answer-letter-tile"
+                      role="img"
+                      aria-label={`حرف الإجابة: ${question.answerLetter}`}
+                    >
+                      <span className="answer-letter-label">حرف الإجابة</span>
+                      <span className="answer-letter" aria-hidden="true">{question.answerLetter}</span>
+                    </div>
+                  )}
+                  <h2 className={`question-text ${question.question?.length > 170 ? 'q-xlong' : question.question?.length > 95 ? 'q-long' : ''}`}>{question.question}</h2>
+                </div>
 
                 {question.type === 'image' && question.imageUrl && (
                   <div className="question-image-wrap">

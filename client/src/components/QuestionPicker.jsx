@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SERVER_URL } from '../socket.js';
 
-const TYPE_LABELS = { text: 'نصي', image: 'صورة', top5: 'توب 5' };
+const TYPE_LABELS = { text: 'نصي', image: 'صورة', letter: 'حرف', top5: 'توب 5' };
 const MAX_SELECTED = 30;
 
 export default function QuestionPicker({
@@ -144,6 +144,7 @@ export default function QuestionPicker({
             ['all', 'الكل'],
             ['text', 'نصي'],
             ['image', 'صورة'],
+            ['letter', 'حرف'],
             ['top5', 'توب 5'],
           ].map(([value, label]) => (
             <button
